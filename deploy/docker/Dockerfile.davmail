@@ -1,0 +1,27 @@
+FROM eclipse-temurin:17-jre-alpine
+
+ARG DAVMAIL_VERSION=7.2.0-4610
+ARG DAVMAIL_SHA256=01b0a52d6d49a33132511d1193690143cf7dd1e4ae59a113c9f98ba6f8d96168
+
+RUN set -eu \
+ && DAVMAIL_RELEASE="${DAVMAIL_VERSION%%-*}" \
+ && apk add --no-cache --virtual .build-deps curl unzip \
+ && curl -fsSL -o /tmp/davmail.zip "https://sourceforge.net/projects/davmail/files/davmail/${DAVMAIL_RELEASE}/davmail-${DAVMAIL_VERSION}.zip/download" \
+ && echo "${DAVMAIL_SHA256}  /tmp/davmail.zip" | sha256sum -c - \
+ && mkdir -p /opt/davmail /var/log/davmail \
+ && unzip -q /tmp/davmail.zip -d /opt/davmail \
+ && rm -f /tmp/davmail.zip \
+ && if [ ! -f /opt/davmail/davmail.jar ]; then \
+      subdir="$(find /opt/davmail -maxdepth 2 -name davmail.jar -exec dirname {} \; | head -n 1)"; \
+      [ -n "$subdir" ]; \
+      mv "$subdir"/* /opt/davmail/ && rmdir "$subdir"; \
+    fi \
+ && apk del .build-deps \
+ && addgroup -S davmail && adduser -S -G davmail -H -D davmail \
+ && chown -R davmail:davmail /var/log/davmail
+
+USER davmail
+WORKDIR /opt/davmail
+
+ENTRYPOINT ["java", "-Xmx512m", "-Djava.awt.headless=true", "-cp", "/opt/davmail/davmail.jar:/opt/davmail/lib/*", "davmail.DavGateway"]
+CMD ["/etc/davmail/davmail.properties"]

@@ -1,0 +1,22 @@
+[Unit]
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=monomail-sync
+Group=monomail-sync
+WorkingDirectory=/var/lib/monomail-sync
+EnvironmentFile=/etc/monomail-sync.env
+Environment=HOME=/var/lib/monomail-sync
+ExecStart=/usr/local/bin/monomail-sync -config /etc/monomail-sync.yml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/monomail-sync
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

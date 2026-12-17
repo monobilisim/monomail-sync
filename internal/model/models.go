@@ -303,6 +303,7 @@ var Providers = []ProviderPreset{
 	{Name: "Gmail", Host: "imap.gmail.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
 	{Name: "Google Workspace", Host: "imap.gmail.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
 	{Name: "Outlook", Host: "outlook.office365.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
+	{Name: "Exchange (DavMail EWS)", Host: "127.0.0.1", Port: 1143, UseTLS: false, TLSMode: TLSModeNone},
 	{Name: "Yahoo", Host: "imap.mail.yahoo.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
 	{Name: "Yandex", Host: "imap.yandex.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
 	{Name: "Zoho Mail", Host: "imap.zoho.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},

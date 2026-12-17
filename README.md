@@ -61,43 +61,57 @@ sudo install -m 0640 -o root -g monomail-sync config/config.sample.yml /etc/mono
 sudo sh -c 'umask 077; printf "MONOMAIL_SYNC_ENCRYPTION_KEY=%s\n" "$(openssl rand -base64 32)" > /etc/monomail-sync.env'
 ```
 
-Create `/etc/systemd/system/monomail-sync.service`:
-
-```ini
-[Unit]
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=monomail-sync
-Group=monomail-sync
-WorkingDirectory=/var/lib/monomail-sync
-EnvironmentFile=/etc/monomail-sync.env
-Environment=HOME=/var/lib/monomail-sync
-ExecStart=/usr/local/bin/monomail-sync -config /etc/monomail-sync.yml
-Restart=on-failure
-RestartSec=5
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/monomail-sync
-PrivateTmp=true
-
-[Install]
-WantedBy=multi-user.target
-```
-
 ```bash
+sudo cp deploy/systemd/monomail-sync.service /etc/systemd/system/monomail-sync.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now monomail-sync
 ```
+
+### Docker Compose
+
+Ready-to-use manifests are included under `deploy/docker/`:
+
+```bash
+export MONOMAIL_SYNC_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+export MONOMAIL_SYNC_ADMIN_PASS="change-this-strong-password"
+docker compose -f deploy/docker/docker-compose.yml up -d --build
+```
+
+To also start the bundled headless DavMail gateway for Exchange EWS migrations:
+
+```bash
+cp deploy/davmail/davmail.properties.example deploy/davmail/davmail.properties
+# Edit davmail.url in deploy/davmail/davmail.properties to point to your Exchange EWS URL.
+docker compose -f deploy/docker/docker-compose.yml --profile ews up -d --build
+```
+
+## Exchange EWS Migration (via DavMail)
+
+Hosted Exchange environments often disable IMAP4 while keeping Exchange Web Services (EWS) enabled. You can bridge EWS to local IMAP with [DavMail](https://davmail.sourceforge.net/) in headless server mode and run migrations through `monomail-sync` without requesting IMAP access from the source provider.
+
+1. Run DavMail bound strictly to loopback (`127.0.0.1:1143`) using either `docker compose --profile ews` above or systemd:
+
+```bash
+sudo useradd -r -s /usr/sbin/nologin -d /opt/davmail davmail
+# Unpack official DavMail archive into /opt/davmail (requires Java 17+ at /usr/bin/java)
+sudo install -d -m 0750 -o root -g davmail /etc/davmail
+sudo install -m 0640 -o root -g davmail deploy/davmail/davmail.properties.example /etc/davmail/davmail.properties
+sudo cp deploy/systemd/davmail.service /etc/systemd/system/davmail.service
+sudo systemctl daemon-reload && sudo systemctl enable --now davmail
+```
+
+2. Verify `davmail.imapAutoExpunge=false` is set so source messages are never auto-expunged during migration.
+3. Keep `server.maxConcurrentSyncs` at `2` or `3` to stay within Exchange EWS throttling limits.
+4. In `/domains`, select the **Exchange (DavMail EWS)** preset (`127.0.0.1:1143`, Plain, loopback only) as the source server and configure your target IMAP server (e.g. Zimbra over TLS on port `993`).
+5. Run single or bulk migrations from `/` as usual; DavMail maps localized Exchange folder names automatically to standard IMAP `SPECIAL-USE` folders (`INBOX`, `Sent`, `Drafts`, `Trash`, `Junk`).
+
+> Note: IMAP migrates email folders only. For calendars and contacts, DavMail also exposes local CalDAV/CardDAV on `127.0.0.1:1080` (or export `.ics`/`.vcf` via EWS and import into the target server).
 
 ## Features
 
 ### Domain-First Workflow (`/domains`)
 - Define source and destination IMAP server profiles per domain (host, port, TLS/STARTTLS/Plain mode, optional self-signed certificate override, default account suffix)
-- Provider presets (Custom, Gmail, Google Workspace, Outlook, Yahoo, Yandex, Zoho Mail, iCloud, GMX, ProtonMail)
+- Provider presets (Custom, Gmail, Google Workspace, Outlook, Exchange (DavMail EWS), Yahoo, Yandex, Zoho Mail, iCloud, GMX, ProtonMail)
 - One-click source and destination server reachability test
 - Active Domain Banner visible on every page showing the active domain, transfer direction, and TLS mode
 
@@ -196,6 +210,7 @@ All core settings can also be overridden with `MONOMAIL_SYNC_*` environment vari
 
 ```
 ├── config/          # YAML and environment configuration
+├── deploy/          # Systemd units, DavMail EWS config, and Docker Compose manifests
 ├── docs/screenshots # UI screenshots
 ├── internal/
 │   ├── crypto/      # AES-256-GCM credential encryption

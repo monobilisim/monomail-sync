@@ -1,0 +1,54 @@
+services:
+  monomail-sync:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${MONOMAIL_SYNC_BIND_ADDR:-127.0.0.1:8000}:8000"
+    environment:
+      MONOMAIL_SYNC_ENCRYPTION_KEY: "${MONOMAIL_SYNC_ENCRYPTION_KEY:?Set MONOMAIL_SYNC_ENCRYPTION_KEY (openssl rand -base64 32)}"
+      MONOMAIL_SYNC_LANGUAGE: "${MONOMAIL_SYNC_LANGUAGE:-en}"
+      MONOMAIL_SYNC_ADMIN_NAME: "${MONOMAIL_SYNC_ADMIN_NAME:-admin}"
+      MONOMAIL_SYNC_ADMIN_PASS: "${MONOMAIL_SYNC_ADMIN_PASS:?Set MONOMAIL_SYNC_ADMIN_PASS}"
+      MONOMAIL_SYNC_DB_PATH: "/var/lib/monomail-sync/db.db"
+      MONOMAIL_SYNC_TRUSTED_PROXIES: "${MONOMAIL_SYNC_TRUSTED_PROXIES:-}"
+      MONOMAIL_SYNC_MAX_CONCURRENT_SYNCS: "${MONOMAIL_SYNC_MAX_CONCURRENT_SYNCS:-3}"
+    volumes:
+      - monomail_sync_data:/var/lib/monomail-sync
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  davmail:
+    profiles: ["ews"]
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.davmail
+    restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Share loopback with monomail-sync so DavMail stays bound to 127.0.0.1:1143.
+    network_mode: "service:monomail-sync"
+    depends_on:
+      - monomail-sync
+    volumes:
+      - ../davmail/davmail.properties:/etc/davmail/davmail.properties:ro
+      - davmail_logs:/var/log/davmail
+    healthcheck:
+      test: ["CMD", "nc", "-z", "127.0.0.1", "1143"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  monomail_sync_data:
+  davmail_logs:

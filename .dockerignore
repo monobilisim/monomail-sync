@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+.vscode
+tmp
+imap-sync
+monomail-sync
+db.db*
+logs/
+LOG_imapsync/
+config/config.yml
+deploy/davmail/davmail.properties
+docs/
