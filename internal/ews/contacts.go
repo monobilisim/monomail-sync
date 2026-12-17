@@ -2,18 +2,13 @@ package ews
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"fmt"
-	"html"
 	"net/http"
 	"sort"
 	"strings"
-	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
 const (
@@ -62,28 +57,30 @@ type ContactAddress struct {
 }
 
 type RawContact struct {
-	ID          string
-	UID         string
-	DisplayName string
-	GivenName   string
-	MiddleName  string
-	Surname     string
-	NamePrefix  string
-	NameSuffix  string
-	Nickname    string
-	CompanyName string
-	Department  string
-	JobTitle    string
-	Role        string
-	Emails      []string
-	Phones      []ContactPhone
-	Addresses   []ContactAddress
-	Birthday    string
-	URLs        []string
-	Categories  []string
-	Notes       string
-	Photo       []byte
-	PhotoType   string
+	ID             string
+	UID            string
+	DisplayName    string
+	GivenName      string
+	MiddleName     string
+	Surname        string
+	NamePrefix     string
+	NameSuffix     string
+	Nickname       string
+	CompanyName    string
+	Department     string
+	JobTitle       string
+	Role           string
+	Emails         []string
+	Phones         []ContactPhone
+	Addresses      []ContactAddress
+	Birthday       string
+	URLs           []string
+	Categories     []string
+	Notes          string
+	NotesIsHTML    bool
+	notesPlainText bool
+	Photo          []byte
+	PhotoType      string
 }
 
 func (c *Client) ListContactFolders(ctx context.Context) ([]ContactFolder, error) {
@@ -197,7 +194,7 @@ func (c *Client) ListContactFolders(ctx context.Context) ([]ContactFolder, error
 		}
 		name := strings.TrimSpace(f.DisplayName)
 		isDef := primaryContactsID != "" && f.FolderID.ID == primaryContactsID
-		isSug := !isDef && (strings.EqualFold(name, "suggested contacts") || upperFC == "IPF.CONTACT.SUGGESTEDCONTACTS")
+		isSug := !isDef && isSuggestedContactFolder(name, upperFC)
 		cf := ContactFolder{
 			ID:          f.FolderID.ID,
 			ParentID:    f.ParentFolderID.ID,
@@ -307,6 +304,17 @@ func (c *Client) resolveContactDistinguishedFolders(ctx context.Context) (primar
 		}
 	}
 	return primaryContactsID, deletedID, rootID, nil
+}
+
+func isSuggestedContactFolder(displayName, upperFolderClass string) bool {
+	if upperFolderClass == "IPF.CONTACT.SUGGESTEDCONTACTS" {
+		return true
+	}
+	if strings.EqualFold(displayName, "suggested contacts") {
+		return true
+	}
+	normalized := strings.ReplaceAll(displayName, "İ", "i")
+	return strings.EqualFold(normalized, "önerilen kişiler")
 }
 
 func isExcludedContactFolder(folderClass, displayName string) bool {
@@ -584,18 +592,19 @@ func (c *Client) fetchContactsBatchOnce(ctx context.Context, itemIDs []string) (
 
 		rc := xmlContactToRaw(it)
 		if it.HasPicture {
-			for _, att := range it.Attachments.FileAttachments {
-				if !att.IsContactPhoto {
-					continue
-				}
-				if att.Size > MaxContactPhotoBytes {
-					break
-				}
-				if photo, photoType, ok := c.resolveContactPhoto(ctx, att); ok {
+			if att, ok := selectContactPhotoAttachment(it.Attachments.FileAttachments); ok && att.Size <= MaxContactPhotoBytes {
+				photo, photoType, photoErr := c.resolveContactPhoto(ctx, att)
+				if photoErr != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					if errors.Is(photoErr, ErrAuthFailed) {
+						return nil, photoErr
+					}
+				} else {
 					rc.Photo = photo
 					rc.PhotoType = photoType
 				}
-				break
 			}
 		}
 		out[i] = fetchedContactRaw{raw: rc}
@@ -603,17 +612,34 @@ func (c *Client) fetchContactsBatchOnce(ctx context.Context, itemIDs []string) (
 	return out, nil
 }
 
-func (c *Client) resolveContactPhoto(ctx context.Context, att xmlFileAttachment) ([]byte, string, bool) {
+func selectContactPhotoAttachment(atts []xmlFileAttachment) (xmlFileAttachment, bool) {
+	for _, att := range atts {
+		if att.IsContactPhoto {
+			return att, true
+		}
+	}
+	for _, att := range atts {
+		if strings.EqualFold(strings.TrimSpace(att.Name), "ContactPicture.jpg") {
+			return att, true
+		}
+	}
+	return xmlFileAttachment{}, false
+}
+
+func (c *Client) resolveContactPhoto(ctx context.Context, att xmlFileAttachment) ([]byte, string, error) {
 	photoType := detectPhotoType(att.ContentType, att.Name, nil)
 	if trimmed := strings.TrimSpace(att.Content); trimmed != "" {
 		decoded, err := base64.StdEncoding.DecodeString(trimmed)
-		if err == nil && len(decoded) > 0 && len(decoded) <= MaxContactPhotoBytes {
-			return decoded, detectPhotoType(att.ContentType, att.Name, decoded), true
+		if err != nil {
+			return nil, "", fmt.Errorf("decode inline contact photo: %w", err)
 		}
-		return nil, "", false
+		if len(decoded) == 0 || len(decoded) > MaxContactPhotoBytes {
+			return nil, "", errors.New("inline contact photo empty or exceeds max size")
+		}
+		return decoded, detectPhotoType(att.ContentType, att.Name, decoded), nil
 	}
 	if strings.TrimSpace(att.AttachmentID.ID) == "" {
-		return nil, "", false
+		return nil, "", errors.New("missing attachment id")
 	}
 
 	body := soapEnvelope(`<m:GetAttachment>
@@ -623,23 +649,29 @@ func (c *Client) resolveContactPhoto(ctx context.Context, att xmlFileAttachment)
 </m:GetAttachment>`)
 	raw, err := c.doSOAP(ctx, body)
 	if err != nil {
-		return nil, "", false
+		return nil, "", err
 	}
 	var env getAttachmentEnvelope
 	if err := xml.Unmarshal(raw, &env); err != nil {
-		return nil, "", false
+		return nil, "", fmt.Errorf("parse GetAttachment: %w", err)
 	}
 	if len(env.Body.Response.Messages.Items) == 0 {
-		return nil, "", false
+		return nil, "", errors.New("empty GetAttachment response")
 	}
 	msg := env.Body.Response.Messages.Items[0]
-	if msg.ResponseClass != "Success" || len(msg.Attachments.FileAttachments) == 0 {
-		return nil, "", false
+	if msg.ResponseClass != "Success" {
+		return nil, "", fmt.Errorf("ews GetAttachment %s: %s", msg.ResponseCode, msg.MessageText)
+	}
+	if len(msg.Attachments.FileAttachments) == 0 {
+		return nil, "", errors.New("missing attachment payload")
 	}
 	fa := msg.Attachments.FileAttachments[0]
 	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(fa.Content))
-	if err != nil || len(decoded) == 0 || len(decoded) > MaxContactPhotoBytes {
-		return nil, "", false
+	if err != nil {
+		return nil, "", fmt.Errorf("decode contact photo: %w", err)
+	}
+	if len(decoded) == 0 || len(decoded) > MaxContactPhotoBytes {
+		return nil, "", errors.New("contact photo empty or exceeds max size")
 	}
 	ct := fa.ContentType
 	if ct == "" {
@@ -652,7 +684,7 @@ func (c *Client) resolveContactPhoto(ctx context.Context, att xmlFileAttachment)
 	if pt := detectPhotoType(ct, name, decoded); pt != "" {
 		photoType = pt
 	}
-	return decoded, photoType, true
+	return decoded, photoType, nil
 }
 
 func detectPhotoType(contentType, name string, data []byte) string {
@@ -714,6 +746,10 @@ func xmlContactToRaw(it xmlContactItem) RawContact {
 
 	emails := make([]string, 0, len(it.EmailAddresses.Entries))
 	for _, e := range it.EmailAddresses.Entries {
+		rt := strings.TrimSpace(e.RoutingType)
+		if rt != "" && !strings.EqualFold(rt, "SMTP") {
+			continue
+		}
 		if v := strings.TrimSpace(e.Value); v != "" {
 			emails = append(emails, v)
 		}
@@ -750,399 +786,32 @@ func xmlContactToRaw(it xmlContactItem) RawContact {
 		}
 	}
 
+	bodyType := strings.TrimSpace(it.Body.BodyType)
+	notesIsHTML := strings.EqualFold(bodyType, "HTML")
+	notesPlainText := bodyType != "" && !notesIsHTML
+
 	return RawContact{
-		ID:          it.ItemID.ID,
-		DisplayName: dn,
-		GivenName:   given,
-		MiddleName:  middle,
-		Surname:     surname,
-		NamePrefix:  prefix,
-		NameSuffix:  suffix,
-		Nickname:    nickname,
-		CompanyName: strings.TrimSpace(it.CompanyName),
-		Department:  strings.TrimSpace(it.Department),
-		JobTitle:    strings.TrimSpace(it.JobTitle),
-		Role:        strings.TrimSpace(it.Profession),
-		Emails:      emails,
-		Phones:      phones,
-		Addresses:   addrs,
-		Birthday:    strings.TrimSpace(it.Birthday),
-		URLs:        urls,
-		Categories:  cats,
-		Notes:       it.Body.Text,
-	}
-}
-
-func ContactToVCard3(in RawContact) ([]byte, string) {
-	uid := strings.TrimSpace(in.UID)
-	if uid == "" {
-		sum := sha256.Sum256([]byte(in.ID))
-		uid = fmt.Sprintf("ews-contact-%x", sum[:12])
-	}
-
-	emails := cleanEmails(in.Emails)
-	fn := resolveContactFN(in, emails)
-
-	lines := make([]string, 0, 20)
-	lines = append(lines,
-		"BEGIN:VCARD",
-		"VERSION:3.0",
-		"UID:"+escapeVCardText(uid),
-		"FN:"+escapeVCardText(fn),
-		fmt.Sprintf("N:%s;%s;%s;%s;%s",
-			escapeVCardText(strings.TrimSpace(in.Surname)),
-			escapeVCardText(strings.TrimSpace(in.GivenName)),
-			escapeVCardText(strings.TrimSpace(in.MiddleName)),
-			escapeVCardText(strings.TrimSpace(in.NamePrefix)),
-			escapeVCardText(strings.TrimSpace(in.NameSuffix)),
-		),
-	)
-
-	if nick := strings.TrimSpace(in.Nickname); nick != "" {
-		lines = append(lines, "NICKNAME:"+escapeVCardText(nick))
-	}
-
-	comp := strings.TrimSpace(in.CompanyName)
-	dept := strings.TrimSpace(in.Department)
-	if comp != "" || dept != "" {
-		if dept != "" {
-			lines = append(lines, "ORG:"+escapeVCardText(comp)+";"+escapeVCardText(dept))
-		} else {
-			lines = append(lines, "ORG:"+escapeVCardText(comp))
-		}
-	}
-
-	if title := strings.TrimSpace(in.JobTitle); title != "" {
-		lines = append(lines, "TITLE:"+escapeVCardText(title))
-	}
-	if role := strings.TrimSpace(in.Role); role != "" {
-		lines = append(lines, "ROLE:"+escapeVCardText(role))
-	}
-
-	for _, email := range emails {
-		lines = append(lines, "EMAIL;TYPE=INTERNET:"+email)
-	}
-
-	seenPhones := make(map[string]bool)
-	for _, p := range in.Phones {
-		num := strings.TrimSpace(p.Number)
-		if num == "" {
-			continue
-		}
-		vType := mapVCardPhoneType(p.Type)
-		key := vType + "\x00" + num
-		if seenPhones[key] {
-			continue
-		}
-		seenPhones[key] = true
-		lines = append(lines, "TEL;TYPE="+vType+":"+escapeVCardText(num))
-	}
-
-	for _, a := range in.Addresses {
-		street := strings.TrimSpace(a.Street)
-		city := strings.TrimSpace(a.City)
-		state := strings.TrimSpace(a.State)
-		postal := strings.TrimSpace(a.PostalCode)
-		country := strings.TrimSpace(a.Country)
-		if street == "" && city == "" && state == "" && postal == "" && country == "" {
-			continue
-		}
-		aType := mapVCardAddressType(a.Type)
-		lines = append(lines, fmt.Sprintf("ADR;TYPE=%s:;;%s;%s;%s;%s;%s",
-			aType,
-			escapeVCardText(street),
-			escapeVCardText(city),
-			escapeVCardText(state),
-			escapeVCardText(postal),
-			escapeVCardText(country),
-		))
-	}
-
-	if bday := formatBirthdayDate(in.Birthday); bday != "" {
-		lines = append(lines, "BDAY:"+bday)
-	}
-
-	for _, rawURL := range in.URLs {
-		u := strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "", "\x00", "").Replace(rawURL))
-		if u != "" {
-			lines = append(lines, "URL:"+u)
-		}
-	}
-
-	if len(in.Categories) > 0 {
-		escapedCats := make([]string, 0, len(in.Categories))
-		for _, cat := range in.Categories {
-			if c := strings.TrimSpace(cat); c != "" {
-				escapedCats = append(escapedCats, escapeVCardText(c))
-			}
-		}
-		if len(escapedCats) > 0 {
-			lines = append(lines, "CATEGORIES:"+strings.Join(escapedCats, ","))
-		}
-	}
-
-	if note := htmlToPlainText(in.Notes); note != "" {
-		lines = append(lines, "NOTE:"+escapeVCardText(note))
-	}
-
-	if len(in.Photo) > 0 && len(in.Photo) <= MaxContactPhotoBytes {
-		photoType := strings.ToUpper(strings.TrimSpace(in.PhotoType))
-		if photoType == "" {
-			photoType = detectPhotoType("", "", in.Photo)
-		}
-		lines = append(lines, fmt.Sprintf("PHOTO;ENCODING=b;TYPE=%s:%s", photoType, base64.StdEncoding.EncodeToString(in.Photo)))
-	}
-
-	lines = append(lines, "END:VCARD")
-
-	folded := make([]string, len(lines))
-	for i, l := range lines {
-		folded[i] = foldVCardLine(l)
-	}
-	return []byte(strings.Join(folded, "\r\n") + "\r\n"), uid
-}
-
-func resolveContactFN(in RawContact, validEmails []string) string {
-	if dn := strings.TrimSpace(in.DisplayName); dn != "" {
-		return dn
-	}
-	full := strings.TrimSpace(strings.TrimSpace(in.GivenName) + " " + strings.TrimSpace(in.Surname))
-	if full != "" {
-		return full
-	}
-	if len(validEmails) > 0 {
-		return validEmails[0]
-	}
-	if comp := strings.TrimSpace(in.CompanyName); comp != "" {
-		return comp
-	}
-	return "Unnamed Contact"
-}
-
-func cleanEmails(raw []string) []string {
-	out := make([]string, 0, len(raw))
-	seen := make(map[string]bool, len(raw))
-	for _, entry := range raw {
-		e := strings.TrimSpace(entry)
-		if len(e) >= 5 && strings.EqualFold(e[:5], "SMTP:") {
-			e = strings.TrimSpace(e[5:])
-		}
-		if e == "" || strings.HasPrefix(e, "/") {
-			continue
-		}
-		at := strings.IndexByte(e, '@')
-		if at <= 0 || at >= len(e)-1 || strings.IndexByte(e[at+1:], '@') != -1 {
-			continue
-		}
-		invalidChar := false
-		for _, r := range e {
-			if unicode.IsSpace(r) || unicode.IsControl(r) {
-				invalidChar = true
-				break
-			}
-		}
-		if invalidChar {
-			continue
-		}
-		lower := strings.ToLower(e)
-		if seen[lower] {
-			continue
-		}
-		seen[lower] = true
-		out = append(out, e)
-	}
-	return out
-}
-
-func mapVCardPhoneType(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "businessphone", "businessphone2", "companymainphone", "work", "work,voice":
-		return "WORK,VOICE"
-	case "homephone", "homephone2", "home", "home,voice":
-		return "HOME,VOICE"
-	case "mobilephone", "carphone", "cell", "cell,voice":
-		return "CELL,VOICE"
-	case "businessfax", "otherfax", "work,fax":
-		return "WORK,FAX"
-	case "homefax", "home,fax":
-		return "HOME,FAX"
-	case "othertelephone", "primaryphone", "callback", "telex", "ttytddphone", "voice":
-		return "VOICE"
-	case "pager":
-		return "PAGER"
-	default:
-		if raw != "" && strings.Contains(raw, ",") {
-			return strings.ToUpper(strings.TrimSpace(raw))
-		}
-		return "VOICE"
-	}
-}
-
-func mapVCardAddressType(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "business", "work":
-		return "WORK"
-	case "home":
-		return "HOME"
-	case "other":
-		return "OTHER"
-	default:
-		return "OTHER"
-	}
-}
-
-func formatBirthdayDate(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	// Extract calendar date directly so local timezone offsets (e.g. +03:00) never shift the day.
-	if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
-		if _, err := time.Parse("2006-01-02", s[:10]); err == nil {
-			return s[:10]
-		}
-	}
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t.Format("2006-01-02")
-	}
-	return ""
-}
-
-func escapeVCardText(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, "\r\n", `\n`)
-	s = strings.ReplaceAll(s, "\r", `\n`)
-	s = strings.ReplaceAll(s, "\n", `\n`)
-	s = strings.ReplaceAll(s, ";", `\;`)
-	s = strings.ReplaceAll(s, ",", `\,`)
-	return s
-}
-
-func foldVCardLine(line string) string {
-	if len(line) <= 75 {
-		return line
-	}
-	var out strings.Builder
-	limit := 75
-	curBytes := 0
-	for _, r := range line {
-		rLen := utf8.RuneLen(r)
-		if rLen < 0 {
-			rLen = 1
-		}
-		if curBytes > 0 && curBytes+rLen > limit {
-			out.WriteString("\r\n ")
-			limit = 74
-			curBytes = 0
-		}
-		out.WriteRune(r)
-		curBytes += rLen
-	}
-	return out.String()
-}
-
-func htmlToPlainText(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	s = stripHTMLBlockElement(s, "style")
-	s = stripHTMLBlockElement(s, "script")
-	s = stripHTMLBlockElement(s, "head")
-
-	var out strings.Builder
-	out.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] == '<' {
-			if end := findTagClose(s, i); end != -1 {
-				tag := strings.ToLower(strings.TrimSpace(s[i+1 : end]))
-				tagName := tag
-				if sp := strings.IndexAny(tagName, " \t\r\n/"); sp != -1 {
-					tagName = tagName[:sp]
-				}
-				switch {
-				case strings.HasPrefix(tag, "br"):
-					out.WriteByte('\n')
-				case strings.HasPrefix(tag, "/p"), strings.HasPrefix(tag, "/div"), strings.HasPrefix(tag, "/li"), strings.HasPrefix(tag, "/tr"),
-					strings.HasPrefix(tag, "/h1"), strings.HasPrefix(tag, "/h2"), strings.HasPrefix(tag, "/h3"),
-					strings.HasPrefix(tag, "/h4"), strings.HasPrefix(tag, "/h5"), strings.HasPrefix(tag, "/h6"):
-					out.WriteByte('\n')
-				case tagName == "li":
-					out.WriteString("\n- ")
-				}
-				i = end + 1
-				continue
-			}
-		}
-		out.WriteByte(s[i])
-		i++
-	}
-
-	plain := html.UnescapeString(out.String())
-	plain = strings.ReplaceAll(plain, "\r\n", "\n")
-	plain = strings.ReplaceAll(plain, "\r", "\n")
-	rawLines := strings.Split(plain, "\n")
-	cleanLines := make([]string, 0, len(rawLines))
-	blankRun := 0
-	for _, l := range rawLines {
-		trimmed := strings.TrimSpace(l)
-		if trimmed == "" {
-			blankRun++
-			if blankRun <= 1 && len(cleanLines) > 0 {
-				cleanLines = append(cleanLines, "")
-			}
-			continue
-		}
-		blankRun = 0
-		cleanLines = append(cleanLines, trimmed)
-	}
-	return strings.TrimSpace(strings.Join(cleanLines, "\n"))
-}
-
-func findTagClose(s string, start int) int {
-	if start+1 >= len(s) {
-		return -1
-	}
-	next := s[start+1]
-	isTagStart := next == '/' || next == '!' || next == '?' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z')
-	if !isTagStart {
-		return -1
-	}
-	for i := start + 2; i < len(s); i++ {
-		if s[i] == '>' {
-			return i
-		}
-		if s[i] == '<' {
-			return -1
-		}
-	}
-	return -1
-}
-
-func stripHTMLBlockElement(s, elem string) string {
-	openTag := "<" + elem
-	closeTag := "</" + elem + ">"
-	for {
-		lower := strings.ToLower(s)
-		start := strings.Index(lower, openTag)
-		if start == -1 {
-			return s
-		}
-		after := start + len(openTag)
-		if after < len(lower) && lower[after] != '>' && lower[after] != ' ' && lower[after] != '\t' && lower[after] != '\r' && lower[after] != '\n' {
-			// Avoid matching prefixes like <header> when looking for <head>.
-			return s[:after] + stripHTMLBlockElement(s[after:], elem)
-		}
-		end := strings.Index(lower[after:], closeTag)
-		if end == -1 {
-			tagEnd := strings.IndexByte(lower[after:], '>')
-			if tagEnd == -1 {
-				return s
-			}
-			s = s[:start] + s[after+tagEnd+1:]
-			continue
-		}
-		s = s[:start] + s[after+end+len(closeTag):]
+		ID:             it.ItemID.ID,
+		DisplayName:    dn,
+		GivenName:      given,
+		MiddleName:     middle,
+		Surname:        surname,
+		NamePrefix:     prefix,
+		NameSuffix:     suffix,
+		Nickname:       nickname,
+		CompanyName:    strings.TrimSpace(it.CompanyName),
+		Department:     strings.TrimSpace(it.Department),
+		JobTitle:       strings.TrimSpace(it.JobTitle),
+		Role:           strings.TrimSpace(it.Profession),
+		Emails:         emails,
+		Phones:         phones,
+		Addresses:      addrs,
+		Birthday:       strings.TrimSpace(it.Birthday),
+		URLs:           urls,
+		Categories:     cats,
+		Notes:          it.Body.Text,
+		NotesIsHTML:    notesIsHTML,
+		notesPlainText: notesPlainText,
 	}
 }
 
@@ -1190,6 +859,12 @@ type contactFindFolderEnvelope struct {
 			} `xml:"ResponseMessages"`
 		} `xml:"FindFolderResponse"`
 	} `xml:"Body"`
+}
+
+type xmlEmailEntry struct {
+	Key         string `xml:"Key,attr"`
+	RoutingType string `xml:"RoutingType,attr"`
+	Value       string `xml:",chardata"`
 }
 
 type xmlContactEntry struct {
@@ -1250,7 +925,7 @@ type xmlContactItem struct {
 	Body             xmlContactBody   `xml:"Body"`
 	HasPicture       bool             `xml:"HasPicture"`
 	EmailAddresses   struct {
-		Entries []xmlContactEntry `xml:"Entry"`
+		Entries []xmlEmailEntry `xml:"Entry"`
 	} `xml:"EmailAddresses"`
 	PhoneNumbers struct {
 		Entries []xmlContactEntry `xml:"Entry"`

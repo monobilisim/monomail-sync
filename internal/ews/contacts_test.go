@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -116,6 +117,13 @@ func TestListContactFoldersFilteringAndSuggested(t *testing.T) {
                 <t:FolderClass>IPF.Contact</t:FolderClass>
               </t:ContactsFolder>
               <t:ContactsFolder>
+                <t:FolderId Id="contacts-suggested-tr"/>
+                <t:ParentFolderId Id="msg-root"/>
+                <t:DisplayName>Önerilen Kişiler</t:DisplayName>
+                <t:TotalCount>8</t:TotalCount>
+                <t:FolderClass>IPF.Contact</t:FolderClass>
+              </t:ContactsFolder>
+              <t:ContactsFolder>
                 <t:FolderId Id="contacts-rc"/>
                 <t:ParentFolderId Id="contacts-root"/>
                 <t:DisplayName>Recipient Cache</t:DisplayName>
@@ -190,8 +198,8 @@ func TestListContactFoldersFilteringAndSuggested(t *testing.T) {
 		t.Fatalf("ListContactFolders: %v", err)
 	}
 
-	if len(folders) != 3 {
-		t.Fatalf("got %d folders, want 3: %+v", len(folders), folders)
+	if len(folders) != 4 {
+		t.Fatalf("got %d folders, want 4: %+v", len(folders), folders)
 	}
 
 	byID := make(map[string]ContactFolder, len(folders))
@@ -211,6 +219,10 @@ func TestListContactFoldersFilteringAndSuggested(t *testing.T) {
 	if !ok || sug.IsDefault || !sug.IsSuggested || sug.Path != "Suggested Contacts" || sug.TotalCount != 12 {
 		t.Fatalf("unexpected suggested folder: %+v", sug)
 	}
+	sugTR, ok := byID["contacts-suggested-tr"]
+	if !ok || sugTR.IsDefault || !sugTR.IsSuggested || sugTR.Path != "Önerilen Kişiler" || sugTR.TotalCount != 8 {
+		t.Fatalf("unexpected Turkish suggested folder: %+v", sugTR)
+	}
 }
 
 func TestListContactItemsPaginationAndSchema(t *testing.T) {
@@ -220,6 +232,11 @@ func TestListContactItemsPaginationAndSchema(t *testing.T) {
 		body := string(bodyBytes)
 		if strings.Contains(body, `FieldURI="item:DisplayName"`) {
 			t.Fatalf("invalid EWS FieldURI item:DisplayName requested:\n%s", body)
+		}
+		for _, wantURI := range []string{`FieldURI="item:ItemClass"`, `FieldURI="item:Subject"`, `FieldURI="contacts:DisplayName"`} {
+			if !strings.Contains(body, wantURI) {
+				t.Fatalf("missing required FieldURI %s in FindItem:\n%s", wantURI, body)
+			}
 		}
 		if !strings.Contains(body, `Traversal="Shallow"`) {
 			t.Fatalf("expected Shallow traversal:\n%s", body)
@@ -736,4 +753,245 @@ func TestFetchContactsBatchChunkingAndErrorIsolation(t *testing.T) {
 	if cards[26].Err == nil {
 		t.Fatalf("card[26] should report error after per-item fallback failed")
 	}
+}
+
+func TestContactHTMLTurkishAndPlainTextNotesAndEmailFiltering(t *testing.T) {
+	// (a) Turkish İ before <head>/<style> must not corrupt UTF-8 byte offsets or drop text.
+	htmlNoteVC, _ := ContactToVCard3(RawContact{
+		ID:          "html-tr-1",
+		DisplayName: "İrem Kaya",
+		Notes:       "İstanbul İletişim <header>Başlık</header><head><style>p{color:red}</style></head><p>İçerik &amp; <ayse@mono.tr></p>",
+		NotesIsHTML: true,
+		Emails: []string{
+			"SMTP:irem@mono.tr",
+			"EX:/o=org/cn=a@b.tr",
+			"X400:c=US;a= ;p=Org;o=Ex;dda:SMTP=a@b.tr",
+		},
+		Phones:    []ContactPhone{{Type: "WORK,VOICE;VALUE=TEXT\r\nX-BAD:1", Number: "555"}},
+		Photo:     []byte{0xff, 0xd8, 0xff},
+		PhotoType: "JPEG\r\nX-INJECT:bad",
+	})
+	unfoldedHTML := strings.Join(unfoldVCardLines(htmlNoteVC), "\n")
+	if !strings.Contains(unfoldedHTML, `NOTE:İstanbul İletişim Başlık\nİçerik & <ayse@mono.tr>`) {
+		t.Fatalf("Turkish HTML note mangled:\n%s", unfoldedHTML)
+	}
+	if strings.Contains(unfoldedHTML, "o=org") || strings.Contains(unfoldedHTML, "X400") {
+		t.Fatalf("malformed EX/X400 email leaked:\n%s", unfoldedHTML)
+	}
+	if !strings.Contains(unfoldedHTML, "EMAIL;TYPE=INTERNET:irem@mono.tr") {
+		t.Fatalf("valid SMTP email missing:\n%s", unfoldedHTML)
+	}
+	if strings.Contains(unfoldedHTML, "X-INJECT") || strings.Contains(unfoldedHTML, "X-BAD") || strings.Contains(unfoldedHTML, "VALUE=TEXT") {
+		t.Fatalf("unsanitized parameter token leaked:\n%s", unfoldedHTML)
+	}
+	if !strings.Contains(unfoldedHTML, "TEL;TYPE=VOICE:555") {
+		t.Fatalf("expected sanitized phone fallback to VOICE:\n%s", unfoldedHTML)
+	}
+	if !strings.Contains(unfoldedHTML, "PHOTO;ENCODING=b;TYPE=JPEG:") {
+		t.Fatalf("expected sanitized photo fallback to JPEG:\n%s", unfoldedHTML)
+	}
+
+	// (b) Direct plain-text notes with <ayse@mono.tr> and x<y and z>w must remain intact.
+	plainVC, _ := ContactToVCard3(RawContact{
+		ID:          "plain-1",
+		DisplayName: "Düz Not",
+		Notes:       "İletişim <ayse@mono.tr> ve x<y and z>w",
+	})
+	unfoldedPlain := strings.Join(unfoldVCardLines(plainVC), "\n")
+	if !strings.Contains(unfoldedPlain, "NOTE:İletişim <ayse@mono.tr> ve x<y and z>w") {
+		t.Fatalf("plain-text note modified:\n%s", unfoldedPlain)
+	}
+}
+
+func TestFetchContactsBatchRoutingTypeBodyTypeAndContactPictureFallback(t *testing.T) {
+	smallJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02}
+	smallJPEGB64 := base64.StdEncoding.EncodeToString(smallJPEG)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+
+		switch {
+		case strings.Contains(body, "<m:GetItem>"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages">
+  <soap:Body>
+    <m:GetItemResponse>
+      <m:ResponseMessages>
+        <m:GetItemResponseMessage ResponseClass="Success">
+          <m:Items>
+            <t:Contact>
+              <t:ItemId Id="c-rt"/>
+              <t:ItemClass>IPM.Contact</t:ItemClass>
+              <t:DisplayName>Can Test</t:DisplayName>
+              <t:Body BodyType="Text">Mail &lt;ayse@mono.tr&gt; ve &lt;p&gt;x&lt;y and z&gt;w&lt;/p&gt;</t:Body>
+              <t:EmailAddresses>
+                <t:Entry Key="EmailAddress1" RoutingType="EX">/O=ORG/CN=CAN@EXAMPLE.COM</t:Entry>
+                <t:Entry Key="EmailAddress2" RoutingType="SMTP">can@mono.tr</t:Entry>
+                <t:Entry Key="EmailAddress3" RoutingType="X400">c=US;a= ;p=Org;o=Ex;dda:SMTP=can@mono.tr</t:Entry>
+              </t:EmailAddresses>
+              <t:HasPicture>true</t:HasPicture>
+              <t:Attachments>
+                <t:FileAttachment>
+                  <t:AttachmentId Id="att-pic-fallback"/>
+                  <t:Name>ContactPicture.jpg</t:Name>
+                  <t:ContentType>image/jpeg</t:ContentType>
+                  <t:Size>6</t:Size>
+                  <t:IsContactPhoto>false</t:IsContactPhoto>
+                </t:FileAttachment>
+              </t:Attachments>
+            </t:Contact>
+          </m:Items>
+        </m:GetItemResponseMessage>
+      </m:ResponseMessages>
+    </m:GetItemResponse>
+  </soap:Body>
+</soap:Envelope>`)
+		case strings.Contains(body, "<m:GetAttachment>"):
+			_, _ = io.WriteString(w, fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages">
+  <soap:Body>
+    <m:GetAttachmentResponse>
+      <m:ResponseMessages>
+        <m:GetAttachmentResponseMessage ResponseClass="Success">
+          <m:Attachments>
+            <t:FileAttachment>
+              <t:AttachmentId Id="att-pic-fallback"/>
+              <t:ContentType>image/jpeg</t:ContentType>
+              <t:Content>%s</t:Content>
+            </t:FileAttachment>
+          </m:Attachments>
+        </m:GetAttachmentResponseMessage>
+      </m:ResponseMessages>
+    </m:GetAttachmentResponse>
+  </soap:Body>
+</soap:Envelope>`, smallJPEGB64))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	c := newTestEWSClient(t, srv)
+	cards, err := c.FetchContactsBatch(context.Background(), []ContactItemSummary{
+		{ID: "c-rt", ItemClass: "IPM.Contact", DisplayName: "Can Test"},
+	})
+	if err != nil {
+		t.Fatalf("FetchContactsBatch: %v", err)
+	}
+	if len(cards) != 1 || cards[0].Err != nil {
+		t.Fatalf("unexpected cards: %+v", cards)
+	}
+	unfolded := strings.Join(unfoldVCardLines(cards[0].RawVCard), "\n")
+	if !strings.Contains(unfolded, "EMAIL;TYPE=INTERNET:can@mono.tr") {
+		t.Fatalf("missing SMTP email:\n%s", unfolded)
+	}
+	if strings.Contains(unfolded, "CAN@EXAMPLE.COM") || strings.Contains(unfolded, "X400") {
+		t.Fatalf("non-SMTP RoutingType leaked:\n%s", unfolded)
+	}
+	if !strings.Contains(unfolded, "NOTE:Mail <ayse@mono.tr> ve <p>x<y and z>w</p>") {
+		t.Fatalf("BodyType=Text note should not strip tags:\n%s", unfolded)
+	}
+	if !strings.Contains(unfolded, "PHOTO;ENCODING=b;TYPE=JPEG:"+smallJPEGB64) {
+		t.Fatalf("expected ContactPicture.jpg fallback photo:\n%s", unfolded)
+	}
+}
+
+func TestFetchContactsBatchPropagatesAuthAndCancelDuringGetAttachment(t *testing.T) {
+	t.Run("auth_failed", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bodyBytes, _ := io.ReadAll(r.Body)
+			body := string(bodyBytes)
+			if strings.Contains(body, "<m:GetAttachment>") {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages">
+  <soap:Body>
+    <m:GetItemResponse>
+      <m:ResponseMessages>
+        <m:GetItemResponseMessage ResponseClass="Success">
+          <m:Items>
+            <t:Contact>
+              <t:ItemId Id="c-1"/>
+              <t:ItemClass>IPM.Contact</t:ItemClass>
+              <t:DisplayName>Auth Test</t:DisplayName>
+              <t:HasPicture>true</t:HasPicture>
+              <t:Attachments>
+                <t:FileAttachment>
+                  <t:AttachmentId Id="att-1"/>
+                  <t:Size>100</t:Size>
+                  <t:IsContactPhoto>true</t:IsContactPhoto>
+                </t:FileAttachment>
+              </t:Attachments>
+            </t:Contact>
+          </m:Items>
+        </m:GetItemResponseMessage>
+      </m:ResponseMessages>
+    </m:GetItemResponse>
+  </soap:Body>
+</soap:Envelope>`)
+		}))
+		defer srv.Close()
+
+		c := newTestEWSClient(t, srv)
+		_, err := c.FetchContactsBatch(context.Background(), []ContactItemSummary{
+			{ID: "c-1", ItemClass: "IPM.Contact", DisplayName: "Auth Test"},
+		})
+		if !errors.Is(err, ErrAuthFailed) {
+			t.Fatalf("err = %v, want ErrAuthFailed", err)
+		}
+	})
+
+	t.Run("context_canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bodyBytes, _ := io.ReadAll(r.Body)
+			body := string(bodyBytes)
+			if strings.Contains(body, "<m:GetAttachment>") {
+				cancel()
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages">
+  <soap:Body>
+    <m:GetItemResponse>
+      <m:ResponseMessages>
+        <m:GetItemResponseMessage ResponseClass="Success">
+          <m:Items>
+            <t:Contact>
+              <t:ItemId Id="c-1"/>
+              <t:ItemClass>IPM.Contact</t:ItemClass>
+              <t:DisplayName>Cancel Test</t:DisplayName>
+              <t:HasPicture>true</t:HasPicture>
+              <t:Attachments>
+                <t:FileAttachment>
+                  <t:AttachmentId Id="att-1"/>
+                  <t:Size>100</t:Size>
+                  <t:IsContactPhoto>true</t:IsContactPhoto>
+                </t:FileAttachment>
+              </t:Attachments>
+            </t:Contact>
+          </m:Items>
+        </m:GetItemResponseMessage>
+      </m:ResponseMessages>
+    </m:GetItemResponse>
+  </soap:Body>
+</soap:Envelope>`)
+		}))
+		defer srv.Close()
+
+		c := newTestEWSClient(t, srv)
+		_, err := c.FetchContactsBatch(ctx, []ContactItemSummary{
+			{ID: "c-1", ItemClass: "IPM.Contact", DisplayName: "Cancel Test"},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	})
 }
