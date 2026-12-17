@@ -72,6 +72,17 @@ func TestNewInitialStepsForScopeAndFailurePreservation(t *testing.T) {
 		t.Fatalf("expected result step failed, got %s", finMap["result"].Status)
 	}
 
+	// FinalizeSteps with TaskStatusDone must also preserve an already-failed step.
+	donePreserved := FinalizeSteps(full, model.TaskStatusDone, "", "en")
+	for _, s := range donePreserved {
+		if s.Key == "sync_mail" && s.Status != "failed" {
+			t.Fatalf("expected FinalizeSteps(Done) to preserve failed sync_mail, got %s", s.Status)
+		}
+		if s.Key == "sync_calendar" && s.Status != "completed" {
+			t.Fatalf("expected FinalizeSteps(Done) to mark sync_calendar completed, got %s", s.Status)
+		}
+	}
+
 	// ValidateTaskInputs scope and DestDAVURL checks.
 	invalidScope := model.Task{
 		SourceAccount:       "a@old.com",
@@ -118,6 +129,7 @@ type mockEWSDAVHarness struct {
 	abItems      map[string]string
 	failFirstCal bool
 	failedOnce   bool
+	authAfterErr bool
 	davAuthFail  bool
 }
 
@@ -294,6 +306,11 @@ func newMockEWSDAVHarness(t *testing.T) *mockEWSDAVHarness {
 					h.failedOnce = true
 					h.mu.Unlock()
 					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				if h.authAfterErr && h.failedOnce {
+					h.mu.Unlock()
+					w.WriteHeader(http.StatusUnauthorized)
 					return
 				}
 				h.calPutCount++
@@ -549,5 +566,70 @@ func TestRunEWSMigrationStageErrorIsolation(t *testing.T) {
 	authRes := runner.Run(context.Background(), task, "task_202_auth.log", nil)
 	if authRes.Status != model.TaskStatusError || authRes.ErrorCategory != model.ErrorCategoryAuth {
 		t.Fatalf("expected ErrorCategoryAuth on DAV 401, got status=%s cat=%s", authRes.Status, authRes.ErrorCategory)
+	}
+}
+
+func TestRunEWSMigrationNonAuthFollowedByAuthAbortsWithAuth(t *testing.T) {
+	// Verify stageErrTracker category priority promotion: unknown < system < network < tls < quota < auth.
+	tr := &stageErrTracker{lang: "en"}
+	tr.record(fmt.Errorf("unexpected glitch"), "unexpected glitch", 1)
+	tr.record(fmt.Errorf("connection timed out"), "connection timed out", 1)
+	tr.record(fmt.Errorf("Host2 OVERQUOTA: Mailbox is full"), "Host2 OVERQUOTA: Mailbox is full", 1)
+	if out := tr.toOutcome(stageOutcome{key: "sync_mail", name: "mail"}, 0); out.errCat != model.ErrorCategoryQuota {
+		t.Fatalf("expected promoted category quota, got %s", out.errCat)
+	}
+	tr.record(fmt.Errorf("dav authentication failed: http 401"), "dav authentication failed: http 401", 1)
+	if out := tr.toOutcome(stageOutcome{key: "sync_mail", name: "mail"}, 0); out.errCat != model.ErrorCategoryAuth || !out.aborted {
+		t.Fatalf("expected auth abort after earlier non-auth errors, got cat=%s aborted=%v", out.errCat, out.aborted)
+	}
+
+	h := newMockEWSDAVHarness(t)
+	h.failFirstCal = true
+	h.authAfterErr = true
+	ewsHost, ewsPort := h.ewsHostPort()
+	ewsPool, davPool := h.rootPools()
+
+	runner := NewImapsyncRunner(t.TempDir())
+	runner.Language = "en"
+	runner.EWSRootCAs = ewsPool
+	runner.DAVRootCAs = davPool
+
+	task := model.Task{
+		ID:                  303,
+		SourceAccount:       "ali@example.com",
+		SourcePassword:      "src-pass",
+		SourceServer:        ewsHost,
+		SourcePort:          ewsPort,
+		SourceTLSMode:       model.TLSModeEWS,
+		DestinationAccount:  "ali@example.com",
+		DestinationPassword: "dst-pass",
+		DestDAVURL:          h.davSrv.URL + "/dav/",
+		SyncMail:            false,
+		SyncCalendar:        true,
+		SyncContacts:        true,
+	}
+
+	res := runner.Run(context.Background(), task, "task_303.log", nil)
+	if res.Status != model.TaskStatusError {
+		t.Fatalf("expected TaskStatusError, got %s", res.Status)
+	}
+	if res.ErrorCategory != model.ErrorCategoryAuth {
+		t.Fatalf("expected ErrorCategoryAuth when 500 is followed by 401, got %s (detail=%q)", res.ErrorCategory, res.ErrorDetail)
+	}
+	if !strings.Contains(res.ErrorDetail, "401") && !strings.Contains(strings.ToLower(res.ErrorDetail), "auth") {
+		t.Fatalf("expected fatal auth error detail, got %q", res.ErrorDetail)
+	}
+	if res.ContactsCopied != 0 {
+		t.Fatalf("expected contacts stage not to run after calendar auth abort, got ContactsCopied=%d", res.ContactsCopied)
+	}
+	stepMap := make(map[string]model.TaskStep, len(res.Steps))
+	for _, s := range res.Steps {
+		stepMap[s.Key] = s
+	}
+	if stepMap["sync_calendar"].Status != "failed" {
+		t.Fatalf("expected sync_calendar failed, got %s", stepMap["sync_calendar"].Status)
+	}
+	if stepMap["sync_contacts"].Status != "skipped" {
+		t.Fatalf("expected sync_contacts skipped after calendar auth abort, got %s", stepMap["sync_contacts"].Status)
 	}
 }

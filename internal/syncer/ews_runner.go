@@ -431,8 +431,7 @@ func (r *ImapsyncRunner) runEWSMigration(ctx context.Context, task model.Task, s
 			return sess.cancelRes()
 		}
 		if out.aborted {
-			sess.markStepFailed("sync_mail", out.detail())
-			return sess.fail(out.firstErr, out.firstText)
+			return abortStage(sess, out)
 		}
 		if out.errCount > 0 {
 			sess.markStepFailed("sync_mail", out.detail())
@@ -450,8 +449,7 @@ func (r *ImapsyncRunner) runEWSMigration(ctx context.Context, task model.Task, s
 			return sess.cancelRes()
 		}
 		if out.aborted {
-			sess.markStepFailed("sync_calendar", out.detail())
-			return sess.fail(out.firstErr, out.firstText)
+			return abortStage(sess, out)
 		}
 		if out.errCount > 0 {
 			sess.markStepFailed("sync_calendar", out.detail())
@@ -469,8 +467,7 @@ func (r *ImapsyncRunner) runEWSMigration(ctx context.Context, task model.Task, s
 			return sess.cancelRes()
 		}
 		if out.aborted {
-			sess.markStepFailed("sync_contacts", out.detail())
-			return sess.fail(out.firstErr, out.firstText)
+			return abortStage(sess, out)
 		}
 		if out.errCount > 0 {
 			sess.markStepFailed("sync_contacts", out.detail())
@@ -540,6 +537,17 @@ func (r *ImapsyncRunner) runEWSMigration(ctx context.Context, task model.Task, s
 		LogFile:              safeLog,
 		Steps:                finalSteps,
 	}
+}
+
+func abortStage(sess *ewsSyncSession, out stageOutcome) SyncResult {
+	sess.markStepFailed(out.key, out.fatalDetail())
+	fErr := out.fatalErr
+	fText := out.fatalText
+	if fErr == nil && fText == "" {
+		fErr = out.firstErr
+		fText = out.firstText
+	}
+	return sess.fail(fErr, fText)
 }
 
 func runEWSMailStage(

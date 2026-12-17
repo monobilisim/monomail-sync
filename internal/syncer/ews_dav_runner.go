@@ -28,6 +28,8 @@ type stageOutcome struct {
 	errCount  int
 	firstErr  error
 	firstText string
+	fatalErr  error
+	fatalText string
 	errCat    model.SyncErrorCategory
 	aborted   bool
 	cancelled bool
@@ -43,6 +45,16 @@ func (o stageOutcome) detail() string {
 	return ""
 }
 
+func (o stageOutcome) fatalDetail() string {
+	if o.fatalText != "" {
+		return truncateDetail(o.fatalText)
+	}
+	if o.fatalErr != nil {
+		return truncateDetail(o.fatalErr.Error())
+	}
+	return o.detail()
+}
+
 type stageErrTracker struct {
 	lang      string
 	count     atomic.Int64
@@ -52,6 +64,7 @@ type stageErrTracker struct {
 	errCat    model.SyncErrorCategory
 	aborted   bool
 	fatalErr  error
+	fatalText string
 }
 
 func (t *stageErrTracker) record(err error, msg string, countDelta int64) bool {
@@ -61,13 +74,14 @@ func (t *stageErrTracker) record(err error, msg string, countDelta int64) bool {
 	if isAuthFatalError(err, msg, t.lang) {
 		t.mu.Lock()
 		t.aborted = true
-		if t.fatalErr == nil {
+		t.errCat = model.ErrorCategoryAuth
+		if t.fatalErr == nil && t.fatalText == "" {
 			t.fatalErr = err
+			t.fatalText = msg
 		}
-		if t.firstErr == nil {
+		if t.firstErr == nil && t.firstText == "" {
 			t.firstErr = err
 			t.firstText = msg
-			t.errCat = model.ErrorCategoryAuth
 		}
 		t.mu.Unlock()
 		return true
@@ -106,6 +120,8 @@ func (t *stageErrTracker) toOutcome(base stageOutcome, copied int) stageOutcome 
 	}
 	base.firstErr = t.firstErr
 	base.firstText = t.firstText
+	base.fatalErr = t.fatalErr
+	base.fatalText = t.fatalText
 	base.errCat = t.errCat
 	if base.errCat == "" && base.errCount > 0 {
 		base.errCat = model.ErrorCategoryUnknown

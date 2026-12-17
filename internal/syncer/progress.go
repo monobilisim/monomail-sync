@@ -212,15 +212,22 @@ func FinalizeSteps(steps []model.TaskStep, status model.TaskStatus, detail, lang
 	switch status {
 	case model.TaskStatusDone:
 		for i := range out {
-			out[i].Status = "completed"
-			if out[i].Timestamp == 0 {
-				out[i].Timestamp = now
-			}
 			if out[i].Key == "result" {
+				out[i].Status = "completed"
 				out[i].Label = i18n.StepLabel(normLang, "completed")
 				if detail != "" {
 					out[i].Detail = detail
 				}
+				if out[i].Timestamp == 0 {
+					out[i].Timestamp = now
+				}
+				continue
+			}
+			if out[i].Status != "failed" {
+				out[i].Status = "completed"
+			}
+			if out[i].Timestamp == 0 {
+				out[i].Timestamp = now
 			}
 		}
 	case model.TaskStatusCancelled:
