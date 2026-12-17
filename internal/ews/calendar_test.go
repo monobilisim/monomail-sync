@@ -3,6 +3,7 @@ package ews
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -79,6 +80,41 @@ func TestNormalizeICSForCalDAV(t *testing.T) {
 	}
 	if !strings.Contains(string(gotDet), "UID:"+detUID+"\r\n") {
 		t.Fatalf("expected deterministic UID in:\n%s", string(gotDet))
+	}
+
+	// UTF-8 BOM prefix + VALARM ATTENDEE must remain untouched.
+	bomICS := "\xEF\xBB\xBFBEGIN:VCALENDAR\r\n" +
+		"VERSION:2.0\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"UID:bom-uid-1\r\n" +
+		"ATTENDEE:mailto:guest@example.com\r\n" +
+		"DTSTART:20261217T100000Z\r\n" +
+		"BEGIN:VALARM\r\n" +
+		"ACTION:EMAIL\r\n" +
+		"ATTENDEE:mailto:alarm@example.com\r\n" +
+		"TRIGGER:-PT15M\r\n" +
+		"END:VALARM\r\n" +
+		"END:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"
+	gotBOM, bomUID, err := NormalizeICSForCalDAV([]byte(bomICS), "")
+	if err != nil {
+		t.Fatalf("NormalizeICSForCalDAV with BOM failed: %v", err)
+	}
+	if bomUID != "bom-uid-1" {
+		t.Fatalf("bomUID = %q, want bom-uid-1", bomUID)
+	}
+	bomOut := string(gotBOM)
+	if strings.HasPrefix(bomOut, "\xEF\xBB\xBF") {
+		t.Fatalf("expected UTF-8 BOM to be stripped")
+	}
+	if !strings.HasPrefix(bomOut, "BEGIN:VCALENDAR\r\n") {
+		t.Fatalf("expected output to start with BEGIN:VCALENDAR, got %q", bomOut[:30])
+	}
+	if !strings.Contains(bomOut, "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:guest@example.com\r\n") {
+		t.Fatalf("expected VEVENT ATTENDEE to get SCHEDULE-AGENT=CLIENT:\n%s", bomOut)
+	}
+	if strings.Contains(bomOut, "ATTENDEE;SCHEDULE-AGENT=CLIENT:mailto:alarm@example.com") {
+		t.Fatalf("VALARM ATTENDEE must not receive SCHEDULE-AGENT=CLIENT:\n%s", bomOut)
 	}
 }
 
@@ -162,6 +198,11 @@ func TestMergeModifiedOccurrencesICS(t *testing.T) {
 	if !strings.Contains(out, "20261208T100000") || !strings.Contains(out, "20261215T100000") {
 		t.Fatalf("expected both RECURRENCE-IDs in merged ICS:\n%s", out)
 	}
+
+	noRecID := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:series-1\r\nSUMMARY:Eksik\r\nDTSTART:20261215T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if _, err := MergeModifiedOccurrencesICS([]byte(master), [][]byte{[]byte(noRecID)}); err == nil {
+		t.Fatalf("expected error when exception VCALENDAR lacks RECURRENCE-ID")
+	}
 }
 
 func TestListCalendarFoldersExcludesDeletedAndBirthdays(t *testing.T) {
@@ -232,7 +273,7 @@ func TestListCalendarItems(t *testing.T) {
 		body := string(bodyBytes)
 		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
 
-		if !strings.Contains(body, "<m:FindItem") || !strings.Contains(body, `calendar:ModifiedOccurrences`) {
+		if !strings.Contains(body, "<m:FindItem") || strings.Contains(body, "ModifiedOccurrences") {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -247,9 +288,6 @@ func TestListCalendarItems(t *testing.T) {
       <t:Size>4096</t:Size>
       <t:UID>uid-ev-1</t:UID>
       <t:CalendarItemType>RecurringMaster</t:CalendarItemType>
-      <t:ModifiedOccurrences>
-        <t:Occurrence><t:ItemId Id="occ-1"/></t:Occurrence>
-      </t:ModifiedOccurrences>
     </t:CalendarItem>
     <t:CalendarItem>
       <t:ItemId Id="ev-2"/>
@@ -281,7 +319,7 @@ func TestListCalendarItems(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("expected 2 items, got %d", len(items))
 	}
-	if items[0].UID != "uid-ev-1" || items[0].CalendarItemType != "RecurringMaster" || len(items[0].ModifiedOccurrenceIDs) != 1 || items[0].ModifiedOccurrenceIDs[0] != "occ-1" {
+	if items[0].UID != "uid-ev-1" || items[0].CalendarItemType != "RecurringMaster" || items[0].Subject != "Haftalık Planlama" {
 		t.Fatalf("unexpected first item: %+v", items[0])
 	}
 	if items[1].UID != "uid-ev-2" || items[1].CalendarItemType != "Single" || len(items[1].ModifiedOccurrenceIDs) != 0 {
@@ -376,6 +414,7 @@ func TestFetchCalendarICSBatchWithModifiedOccurrencesAndFallback(t *testing.T) {
     <t:Location>Toplantı Odası A</t:Location>
     <t:Body BodyType="Text">Gündem maddeleri</t:Body>
     <t:LegacyFreeBusyStatus>Busy</t:LegacyFreeBusyStatus>
+    <t:ReminderIsSet>true</t:ReminderIsSet>
     <t:ReminderMinutesBeforeStart>15</t:ReminderMinutesBeforeStart>
     <t:Sensitivity>Normal</t:Sensitivity>
   </t:CalendarItem></m:Items></m:GetItemResponseMessage>
@@ -468,10 +507,308 @@ func TestFetchCalendarICSBatchWithModifiedOccurrencesAndFallback(t *testing.T) {
 	if !strings.Contains(ics2, "DTSTART:20261220T090000Z\r\n") || !strings.Contains(ics2, "DTEND:20261220T103000Z\r\n") {
 		t.Fatalf("expected UTC DTSTART/DTEND in fallback:\n%s", ics2)
 	}
+	if !strings.Contains(ics2, "TRIGGER:-PT15M\r\n") {
+		t.Fatalf("expected VALARM trigger in fallback:\n%s", ics2)
+	}
 
 	// 3) Partial exception GetItem error -> CalendarEvent.Err non-nil
 	ev3 := events[2]
 	if ev3.Err == nil {
 		t.Fatalf("expected non-nil Err when exception GetItem fails, got nil")
+	}
+}
+
+func TestFetchCalendarICSBatch25ModifiedOccurrences(t *testing.T) {
+	masterICS := base64.StdEncoding.EncodeToString([]byte("BEGIN:VCALENDAR\r\n" +
+		"VERSION:2.0\r\n" +
+		"BEGIN:VEVENT\r\n" +
+		"UID:uid-25\r\n" +
+		"SUMMARY:Büyük Seri\r\n" +
+		"RRULE:FREQ=DAILY;COUNT=30\r\n" +
+		"DTSTART:20261201T090000Z\r\n" +
+		"DTEND:20261201T100000Z\r\n" +
+		"END:VEVENT\r\n" +
+		"END:VCALENDAR\r\n"))
+
+	var occXML strings.Builder
+	for i := 1; i <= 25; i++ {
+		occXML.WriteString(fmt.Sprintf(`<t:Occurrence><t:ItemId Id="occ-%02d"/></t:Occurrence>`, i))
+	}
+
+	runCase := func(t *testing.T, failOcc23 bool) (CalendarEvent, []int) {
+		t.Helper()
+		var excBatchSizes []int
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bodyBytes, _ := io.ReadAll(r.Body)
+			body := string(bodyBytes)
+			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+
+			if !strings.Contains(body, `item:ReminderMinutesBeforeStart`) || !strings.Contains(body, `item:ReminderIsSet`) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+
+			if strings.Contains(body, `Id="master-25"`) {
+				_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem>
+    <t:ItemId Id="master-25"/>
+    <t:MimeContent>` + masterICS + `</t:MimeContent>
+    <t:UID>uid-25</t:UID>
+    <t:ModifiedOccurrences>` + occXML.String() + `</t:ModifiedOccurrences>
+  </t:CalendarItem></m:Items></m:GetItemResponseMessage>
+</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`))
+				return
+			}
+
+			var reqIDs []string
+			for i := 1; i <= 25; i++ {
+				id := fmt.Sprintf("occ-%02d", i)
+				if strings.Contains(body, fmt.Sprintf(`Id="%s"`, id)) {
+					reqIDs = append(reqIDs, id)
+				}
+			}
+			excBatchSizes = append(excBatchSizes, len(reqIDs))
+
+			var msgs strings.Builder
+			for _, id := range reqIDs {
+				if failOcc23 && id == "occ-23" {
+					msgs.WriteString(`<m:GetItemResponseMessage ResponseClass="Error"><m:MessageText>Not found</m:MessageText><m:ResponseCode>ErrorItemNotFound</m:ResponseCode></m:GetItemResponseMessage>`)
+					continue
+				}
+				var day int
+				_, _ = fmt.Sscanf(id, "occ-%02d", &day)
+				excB64 := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:uid-25\r\nRECURRENCE-ID:202612%02dT090000Z\r\nSUMMARY:İstisna %d\r\nDTSTART:202612%02dT110000Z\r\nDTEND:202612%02dT120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", day, day, day, day)))
+				msgs.WriteString(fmt.Sprintf(`<m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="%s"/><t:MimeContent>%s</t:MimeContent></t:CalendarItem></m:Items></m:GetItemResponseMessage>`, id, excB64))
+			}
+
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>` + msgs.String() + `</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`))
+		}))
+		defer srv.Close()
+
+		cli, err := NewClient(Config{
+			Server:        srv.URL,
+			SkipTLSVerify: true,
+			Username:      "ali@example.com",
+			Password:      "secret",
+		})
+		if err != nil {
+			t.Fatalf("NewClient failed: %v", err)
+		}
+		defer cli.Close()
+
+		events, err := cli.FetchCalendarICSBatch(context.Background(), []CalendarItemSummary{
+			{ID: "master-25", UID: "uid-25", CalendarItemType: "RecurringMaster"},
+		})
+		if err != nil {
+			t.Fatalf("FetchCalendarICSBatch failed: %v", err)
+		}
+		if len(events) != 1 {
+			t.Fatalf("expected 1 event, got %d", len(events))
+		}
+		return events[0], excBatchSizes
+	}
+
+	evOK, batches := runCase(t, false)
+	if evOK.Err != nil {
+		t.Fatalf("unexpected error: %v", evOK.Err)
+	}
+	if len(batches) != 3 || batches[0] != 10 || batches[1] != 10 || batches[2] != 5 {
+		t.Fatalf("expected exception batch sizes [10 10 5], got %v", batches)
+	}
+	if got := strings.Count(string(evOK.RawICS), "BEGIN:VEVENT"); got != 26 {
+		t.Fatalf("expected 26 merged VEVENTs, got %d", got)
+	}
+
+	evFail, _ := runCase(t, true)
+	if evFail.Err == nil || !strings.Contains(evFail.Err.Error(), "occ-23") {
+		t.Fatalf("expected error referencing occ-23, got %v", evFail.Err)
+	}
+}
+
+func TestFetchCalendarICSBatchTrailingChunkError(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+
+		if strings.Contains(body, `Id="item-11"`) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte("corrupt trailing item"))
+			return
+		}
+
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+		var msgs strings.Builder
+		for i := 1; i <= 10; i++ {
+			ics := base64.StdEncoding.EncodeToString([]byte(fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:uid-%d\r\nSUMMARY:Item %d\r\nDTSTART:20261201T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", i, i)))
+			msgs.WriteString(fmt.Sprintf(`<m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="item-%02d"/><t:MimeContent>%s</t:MimeContent></t:CalendarItem></m:Items></m:GetItemResponseMessage>`, i, ics))
+		}
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>` + msgs.String() + `</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`))
+	}))
+	defer srv.Close()
+
+	cli, err := NewClient(Config{
+		Server:        srv.URL,
+		SkipTLSVerify: true,
+		Username:      "ali@example.com",
+		Password:      "secret",
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	defer cli.Close()
+
+	input := make([]CalendarItemSummary, 11)
+	for i := 0; i < 11; i++ {
+		input[i] = CalendarItemSummary{ID: fmt.Sprintf("item-%02d", i+1), Subject: fmt.Sprintf("Item %d", i+1)}
+	}
+	events, err := cli.FetchCalendarICSBatch(context.Background(), input)
+	if err != nil {
+		t.Fatalf("expected per-item error on trailing chunk instead of top-level error, got %v", err)
+	}
+	if len(events) != 11 {
+		t.Fatalf("expected 11 events, got %d", len(events))
+	}
+	for i := 0; i < 10; i++ {
+		if events[i].Err != nil || len(events[i].RawICS) == 0 {
+			t.Fatalf("expected healthy item %d, got err=%v", i+1, events[i].Err)
+		}
+	}
+	if events[10].Err == nil {
+		t.Fatalf("expected item #11 to surface error, got nil")
+	}
+}
+
+func TestBuildRRULEAndAllDayFallbackICS(t *testing.T) {
+	tests := []struct {
+		name     string
+		rec      *xmlCalRecurrence
+		isAllDay bool
+		want     string
+	}{
+		{
+			name: "daily numbered",
+			rec: &xmlCalRecurrence{
+				DailyRecurrence: &struct {
+					Interval int `xml:"Interval"`
+				}{Interval: 2},
+				NumberedRecurrence: &struct {
+					NumberOfOccurrences int `xml:"NumberOfOccurrences"`
+				}{NumberOfOccurrences: 5},
+			},
+			want: "FREQ=DAILY;INTERVAL=2;COUNT=5",
+		},
+		{
+			name: "weekly with end date timed",
+			rec: &xmlCalRecurrence{
+				WeeklyRecurrence: &struct {
+					Interval   int    `xml:"Interval"`
+					DaysOfWeek string `xml:"DaysOfWeek"`
+				}{Interval: 1, DaysOfWeek: "Monday Wednesday"},
+				EndDateRecurrence: &struct {
+					EndDate string `xml:"EndDate"`
+				}{EndDate: "2026-12-31Z"},
+			},
+			isAllDay: false,
+			want:     "FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20261231T235959Z",
+		},
+		{
+			name: "weekly with end date all-day",
+			rec: &xmlCalRecurrence{
+				WeeklyRecurrence: &struct {
+					Interval   int    `xml:"Interval"`
+					DaysOfWeek string `xml:"DaysOfWeek"`
+				}{Interval: 1, DaysOfWeek: "Friday"},
+				EndDateRecurrence: &struct {
+					EndDate string `xml:"EndDate"`
+				}{EndDate: "2026-12-31+03:00"},
+			},
+			isAllDay: true,
+			want:     "FREQ=WEEKLY;BYDAY=FR;UNTIL=20261231",
+		},
+		{
+			name: "relative monthly",
+			rec: &xmlCalRecurrence{
+				RelativeMonthlyRecurrence: &struct {
+					Interval       int    `xml:"Interval"`
+					DaysOfWeek     string `xml:"DaysOfWeek"`
+					DayOfWeekIndex string `xml:"DayOfWeekIndex"`
+				}{Interval: 1, DaysOfWeek: "Thursday", DayOfWeekIndex: "Last"},
+			},
+			want: "FREQ=MONTHLY;BYDAY=-1TH",
+		},
+		{
+			name: "absolute yearly",
+			rec: &xmlCalRecurrence{
+				AbsoluteYearlyRecurrence: &struct {
+					DayOfMonth int    `xml:"DayOfMonth"`
+					Month      string `xml:"Month"`
+				}{DayOfMonth: 29, Month: "October"},
+			},
+			want: "FREQ=YEARLY;BYMONTH=10;BYMONTHDAY=29",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := buildRRULE(tc.rec, tc.isAllDay); got != tc.want {
+				t.Fatalf("buildRRULE() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	zero := 0
+	allDayItem := xmlCalendarItem{
+		ItemID:                     xmlID{ID: "allday-1"},
+		UID:                        "uid-allday-1",
+		Subject:                    "Resmi Tatil",
+		Start:                      "2026-12-20T00:00:00+03:00",
+		End:                        "2026-12-21T00:00:00+03:00",
+		IsAllDayEvent:              true,
+		ReminderIsSet:              true,
+		ReminderMinutesBeforeStart: &zero,
+		Recurrence: &xmlCalRecurrence{
+			DailyRecurrence: &struct {
+				Interval int `xml:"Interval"`
+			}{Interval: 1},
+			EndDateRecurrence: &struct {
+				EndDate string `xml:"EndDate"`
+			}{EndDate: "2026-12-25T00:00:00+03:00"},
+		},
+	}
+	allDayICS := string(buildFallbackICS(allDayItem, ""))
+	if !strings.Contains(allDayICS, "DTSTART;VALUE=DATE:20261220\r\n") {
+		t.Fatalf("expected zoned all-day DTSTART to stay 20261220:\n%s", allDayICS)
+	}
+	if !strings.Contains(allDayICS, "DTEND;VALUE=DATE:20261221\r\n") {
+		t.Fatalf("expected zoned all-day DTEND to stay 20261221:\n%s", allDayICS)
+	}
+	if !strings.Contains(allDayICS, "RRULE:FREQ=DAILY;UNTIL=20261225\r\n") {
+		t.Fatalf("expected all-day RRULE UNTIL=20261225:\n%s", allDayICS)
+	}
+	if !strings.Contains(allDayICS, "TRIGGER:-PT0M\r\n") {
+		t.Fatalf("expected 0-minute VALARM when ReminderIsSet=true:\n%s", allDayICS)
+	}
+
+	fifteen := 15
+	noReminderItem := xmlCalendarItem{
+		ItemID:                     xmlID{ID: "no-alarm-1"},
+		UID:                        "uid-no-alarm-1",
+		Subject:                    "Hatırlatıcısız",
+		Start:                      "2026-12-20T09:00:00Z",
+		ReminderIsSet:              false,
+		ReminderMinutesBeforeStart: &fifteen,
+	}
+	noAlarmICS := string(buildFallbackICS(noReminderItem, ""))
+	if strings.Contains(noAlarmICS, "BEGIN:VALARM") {
+		t.Fatalf("expected no VALARM when ReminderIsSet=false:\n%s", noAlarmICS)
 	}
 }
