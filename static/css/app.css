@@ -693,6 +693,36 @@ a:hover {
   border-top: 1px solid var(--border-color);
 }
 
+.sync-scope-box {
+  margin-top: 0.85rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.sync-scope-options {
+  display: flex;
+  align-items: center;
+  gap: 1.15rem;
+  flex-wrap: wrap;
+}
+
+.scope-badges {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-wrap: wrap;
+}
+
+.badge-scope {
+  font-size: 0.7rem;
+  padding: 0.1rem 0.42rem;
+}
+
 /* Buttons */
 .btn-row {
   display: flex;

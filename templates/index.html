@@ -94,6 +94,24 @@
 
           <p class="form-hint mt-sm">{{t .T "index.suffix_hint"}}</p>
 
+          <div id="single-sync-scope" class="sync-scope-box{{if or (not .ActiveDomain) (ne .ActiveDomain.SourceTLSMode "ews")}} hidden{{end}}">
+            <span class="form-label">{{t .T "index.sync_scope_title"}}</span>
+            <div class="sync-scope-options">
+              <label class="checkbox-label">
+                <input id="single-scope-mail" type="checkbox" checked>
+                <span>{{t .T "index.scope_mail"}}</span>
+              </label>
+              <label class="checkbox-label">
+                <input id="single-scope-calendar" type="checkbox" checked>
+                <span>{{t .T "index.scope_calendar"}}</span>
+              </label>
+              <label class="checkbox-label">
+                <input id="single-scope-contacts" type="checkbox" checked>
+                <span>{{t .T "index.scope_contacts"}}</span>
+              </label>
+            </div>
+          </div>
+
           <details class="override-details" id="single-override-details">
             <summary class="override-summary">{{t .T "index.override_servers"}}</summary>
             <div class="override-body grid-2 mt-sm">
@@ -206,6 +224,24 @@
             <button type="button" id="bulk-sample-btn" class="btn btn-sm">{{t .T "index.fill_sample"}}</button>
           </div>
           <textarea id="bulk-accounts-text" class="textarea" placeholder="ali,Pass123,ali,NewPass123"></textarea>
+        </div>
+
+        <div id="bulk-sync-scope" class="sync-scope-box{{if or (not .ActiveDomain) (ne .ActiveDomain.SourceTLSMode "ews")}} hidden{{end}}">
+          <span class="form-label">{{t .T "index.sync_scope_title"}}</span>
+          <div class="sync-scope-options">
+            <label class="checkbox-label">
+              <input id="bulk-scope-mail" type="checkbox" checked>
+              <span>{{t .T "index.scope_mail"}}</span>
+            </label>
+            <label class="checkbox-label">
+              <input id="bulk-scope-calendar" type="checkbox" checked>
+              <span>{{t .T "index.scope_calendar"}}</span>
+            </label>
+            <label class="checkbox-label">
+              <input id="bulk-scope-contacts" type="checkbox" checked>
+              <span>{{t .T "index.scope_contacts"}}</span>
+            </label>
+          </div>
         </div>
 
         <details class="override-details" id="bulk-override-details">

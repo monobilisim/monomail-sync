@@ -109,6 +109,65 @@
     }
   }
 
+  function effectiveSourceTLSMode(prefix) {
+    var details = document.getElementById(prefix + "-override-details");
+    var sel = document.getElementById(prefix + "-src-tls");
+    if (details && details.open && sel && sel.value) {
+      return sel.value;
+    }
+    return (state.activeDomain && state.activeDomain.source_tls_mode) || "tls";
+  }
+
+  function updateSyncScopeVisibility(prefix) {
+    var box = document.getElementById(prefix + "-sync-scope");
+    if (!box) return;
+    var isEWS = effectiveSourceTLSMode(prefix) === "ews";
+    var wasHidden = box.classList.contains("hidden");
+    box.classList.toggle("hidden", !isEWS);
+    if (isEWS && wasHidden) {
+      var mailCb = document.getElementById(prefix + "-scope-mail");
+      var calCb = document.getElementById(prefix + "-scope-calendar");
+      var contactsCb = document.getElementById(prefix + "-scope-contacts");
+      if (mailCb) mailCb.checked = true;
+      if (calCb) calCb.checked = true;
+      if (contactsCb) contactsCb.checked = true;
+    }
+  }
+
+  function readSyncScopePayload(prefix) {
+    if (effectiveSourceTLSMode(prefix) !== "ews") {
+      return {
+        sync_mail: true,
+        sync_calendar: false,
+        sync_contacts: false
+      };
+    }
+    var mailCb = document.getElementById(prefix + "-scope-mail");
+    var calCb = document.getElementById(prefix + "-scope-calendar");
+    var contactsCb = document.getElementById(prefix + "-scope-contacts");
+    return {
+      sync_mail: Boolean(mailCb && mailCb.checked),
+      sync_calendar: Boolean(calCb && calCb.checked),
+      sync_contacts: Boolean(contactsCb && contactsCb.checked)
+    };
+  }
+
+  function wireScopeControls(prefix) {
+    var details = document.getElementById(prefix + "-override-details");
+    var sel = document.getElementById(prefix + "-src-tls");
+    if (details) {
+      details.addEventListener("toggle", function () {
+        updateSyncScopeVisibility(prefix);
+      });
+    }
+    if (sel) {
+      sel.addEventListener("change", function () {
+        updateSyncScopeVisibility(prefix);
+      });
+    }
+    updateSyncScopeVisibility(prefix);
+  }
+
   function readOverridePayload(prefix) {
     var details = document.getElementById(prefix + "-override-details");
     var payload = {};
@@ -149,7 +208,7 @@
       destination_account: (document.getElementById("single-dst-account").value || "").trim(),
       destination_password: document.getElementById("single-dst-password").value || ""
     };
-    return Object.assign(base, readOverridePayload("single"));
+    return Object.assign(base, readOverridePayload("single"), readSyncScopePayload("single"));
   }
 
   function setValStep(id, status, msg) {
@@ -264,7 +323,18 @@
               setValStep("val-step-stats", "fail", t("index.dest_skipped"));
               return null;
             }
-            setValStep("val-step-source", "ok", t("index.source_success") + " (" + srcRes.account + ")");
+            var srcMsg = t("index.source_success") + " (" + srcRes.account + ")";
+            var ewsCounts = [];
+            if (typeof srcRes.calendar_count === "number") {
+              ewsCounts.push(srcRes.calendar_count + " " + t("index.events_unit"));
+            }
+            if (typeof srcRes.contacts_count === "number") {
+              ewsCounts.push(srcRes.contacts_count + " " + t("index.contacts_unit"));
+            }
+            if (ewsCounts.length > 0) {
+              srcMsg += " · " + ewsCounts.join(" · ");
+            }
+            setValStep("val-step-source", "ok", srcMsg);
             setValStep("val-step-dest", "pending", t("index.dest_connecting"));
             var dstReq = Object.assign({}, payload, { side: "destination" });
             return MMS.apiFetch("/api/validate/step", { method: "POST", json: dstReq });
@@ -272,11 +342,15 @@
           .then(function (dstRes) {
             if (!dstRes) return null;
             if (!dstRes.valid) {
-              setValStep("val-step-dest", "fail", dstRes.error || t("index.connection_failed"));
+              setValStep("val-step-dest", "fail", dstRes.error || dstRes.dav_error || t("index.connection_failed"));
               setValStep("val-step-stats", "fail", t("index.dest_skipped"));
               return null;
             }
             setValStep("val-step-dest", "ok", t("index.dest_success") + " (" + dstRes.account + ")");
+            if (payload.sync_mail === false) {
+              setValStep("val-step-stats", "ok", t("index.dest_skipped"));
+              return null;
+            }
             return runSingleStats(payload);
           })
           .catch(function (err) {
@@ -318,6 +392,7 @@
         state.lastSingleTaskID = null;
         var details = document.getElementById("single-override-details");
         if (details) details.open = false;
+        updateSyncScopeVisibility("single");
         var area = document.getElementById("single-validation-area");
         var compWrap = document.getElementById("folder-comparison-wrap");
         if (area) area.classList.add("hidden");
@@ -708,7 +783,7 @@
         var payload = Object.assign({
           domain_id: state.activeDomainId || null,
           rows: rows
-        }, readOverridePayload("bulk"));
+        }, readOverridePayload("bulk"), readSyncScopePayload("bulk"));
 
         MMS.apiFetch("/api/bulk/validate", { method: "POST", json: payload })
           .then(function (res) {
@@ -751,7 +826,7 @@
           name: jobName.trim(),
           domain_id: state.activeDomainId || null,
           rows: rows
-        }, readOverridePayload("bulk"));
+        }, readOverridePayload("bulk"), readSyncScopePayload("bulk"));
 
         MMS.apiFetch("/api/bulk", { method: "POST", json: payload })
           .then(function (res) {
@@ -902,10 +977,29 @@
       }
       parts.push(fInfo);
     }
-    if (tk.msgs_total > 0) {
-      parts.push((tk.msgs_done || 0) + "/" + tk.msgs_total);
-    } else if (tk.messages_copied > 0) {
-      parts.push(String(tk.messages_copied));
+    var hasScopeSummary = Boolean(tk.sync_calendar || tk.sync_contacts || tk.sync_mail === false);
+    if (tk.status === "Done" && hasScopeSummary) {
+      if (tk.sync_mail) {
+        parts.push((tk.messages_copied || 0) + " " + t("index.messages_unit"));
+      }
+      if (tk.sync_calendar) {
+        parts.push((tk.calendar_events_copied || 0) + " " + t("index.events_unit"));
+      }
+      if (tk.sync_contacts) {
+        parts.push((tk.contacts_copied || 0) + " " + t("index.contacts_unit"));
+      }
+    } else {
+      if (tk.msgs_total > 0) {
+        parts.push((tk.msgs_done || 0) + "/" + tk.msgs_total);
+      } else if (tk.messages_copied > 0) {
+        parts.push(tk.messages_copied + " " + t("index.messages_unit"));
+      }
+      if (tk.calendar_events_copied > 0) {
+        parts.push(tk.calendar_events_copied + " " + t("index.events_unit"));
+      }
+      if (tk.contacts_copied > 0) {
+        parts.push(tk.contacts_copied + " " + t("index.contacts_unit"));
+      }
     }
     if (tk.bytes_copied) parts.push(tk.bytes_copied);
     if (tk.speed) parts.push(tk.speed);
@@ -962,6 +1056,13 @@
 
         var tdStatus = document.createElement("td");
         tdStatus.appendChild(el("span", taskStatusBadgeClass(tk.status), taskStatusLabel(tk.status)));
+        if (tk.sync_calendar || tk.sync_contacts || tk.sync_mail === false) {
+          var scopeWrap = el("div", "scope-badges mt-sm");
+          if (tk.sync_mail) scopeWrap.appendChild(el("span", "badge badge-scope", t("index.scope_mail")));
+          if (tk.sync_calendar) scopeWrap.appendChild(el("span", "badge badge-scope", t("index.scope_calendar")));
+          if (tk.sync_contacts) scopeWrap.appendChild(el("span", "badge badge-scope", t("index.scope_contacts")));
+          tdStatus.appendChild(scopeWrap);
+        }
         row.appendChild(tdStatus);
 
         var tdProg = document.createElement("td");
@@ -1319,6 +1420,8 @@
         if (data.bytes_copied !== undefined) tk.bytes_copied = data.bytes_copied;
         if (typeof data.eta_seconds === "number") tk.eta_seconds = data.eta_seconds;
         if (typeof data.messages_copied === "number") tk.messages_copied = data.messages_copied;
+        if (typeof data.calendar_events_copied === "number") tk.calendar_events_copied = data.calendar_events_copied;
+        if (typeof data.contacts_copied === "number") tk.contacts_copied = data.contacts_copied;
         if (data.error_category !== undefined) tk.error_category = data.error_category;
         if (data.error_detail !== undefined) tk.error_detail = data.error_detail;
         if (data.error_hint !== undefined) tk.error_hint = data.error_hint;
@@ -1448,6 +1551,8 @@
     } else {
       readBannerDomain();
     }
+    updateSyncScopeVisibility("single");
+    updateSyncScopeVisibility("bulk");
     state.previewRows = [];
     var previewArea = document.getElementById("bulk-preview-area");
     var previewTbody = document.getElementById("bulk-preview-tbody");
@@ -1465,6 +1570,8 @@
     wireTabs();
     wireTLSWarnings("single");
     wireTLSWarnings("bulk");
+    wireScopeControls("single");
+    wireScopeControls("bulk");
     wireSingleSync();
     wireBulkMigration();
     wireQueueControls();

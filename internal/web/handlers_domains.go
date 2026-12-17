@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"imap-sync/internal/dav"
 	"imap-sync/internal/ews"
 	"imap-sync/internal/i18n"
 	"imap-sync/internal/imap"
@@ -27,6 +28,14 @@ type domainTestRequest struct {
 	DestPort            int           `json:"dest_port"`
 	DestTLSMode         model.TLSMode `json:"dest_tls_mode"`
 	DestSkipTLSVerify   *bool         `json:"dest_skip_tls_verify"`
+	DestDAVURL          string        `json:"dest_dav_url"`
+}
+
+type davReachabilityResult struct {
+	Reachable bool   `json:"reachable"`
+	URL       string `json:"url,omitempty"`
+	LatencyMs int64  `json:"latency_ms"`
+	Error     string `json:"error,omitempty"`
 }
 
 func (s *Server) handleListDomains(ctx *gin.Context) {
@@ -224,6 +233,11 @@ func (s *Server) handleTestDomain(ctx *gin.Context) {
 	if req.DestSkipTLSVerify != nil {
 		dstSkip = *req.DestSkipTLSVerify
 	}
+	dstDAVURL := dom.DestDAVURL
+	if strings.TrimSpace(req.DestDAVURL) != "" {
+		dstDAVURL = strings.TrimSpace(req.DestDAVURL)
+	}
+	testDAV := srcMode == model.TLSModeEWS || strings.TrimSpace(dstDAVURL) != ""
 
 	probeCtx, cancel := context.WithTimeout(ctx.Request.Context(), 30*time.Second)
 	defer cancel()
@@ -231,6 +245,7 @@ func (s *Server) handleTestDomain(ctx *gin.Context) {
 	var (
 		srcRes imap.ReachabilityResult
 		dstRes imap.ReachabilityResult
+		davRes *davReachabilityResult
 		wg     sync.WaitGroup
 	)
 	wg.Add(2)
@@ -242,19 +257,65 @@ func (s *Server) handleTestDomain(ctx *gin.Context) {
 		defer wg.Done()
 		dstRes = s.validator.TestReachability(probeCtx, dstServer, dstPort, dstMode, dstSkip)
 	}()
+	if testDAV {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cleanDAVURL, vErr := store.ValidateDAVURL(dstDAVURL)
+			if vErr != nil {
+				davRes = &davReachabilityResult{
+					Reachable: false,
+					Error:     vErr.Error(),
+				}
+				return
+			}
+			cli, cErr := dav.NewClient(dav.Config{
+				BaseURL:       cleanDAVURL,
+				DestServer:    dstServer,
+				SkipTLSVerify: dstSkip,
+				Timeout:       15 * time.Second,
+			})
+			if cErr != nil {
+				davRes = &davReachabilityResult{
+					Reachable: false,
+					Error:     cErr.Error(),
+				}
+				return
+			}
+			defer cli.Close()
+			lat, rErr := cli.CheckReachability(probeCtx)
+			res := &davReachabilityResult{
+				Reachable: rErr == nil,
+				URL:       cli.BaseURL(),
+				LatencyMs: lat.Milliseconds(),
+			}
+			if rErr != nil {
+				res.Error = rErr.Error()
+			}
+			davRes = res
+		}()
+	}
 	wg.Wait()
 
-	ctx.JSON(http.StatusOK, gin.H{
-		"ok":          srcRes.Reachable && dstRes.Reachable,
+	ok := srcRes.Reachable && dstRes.Reachable
+	if strings.TrimSpace(dstDAVURL) != "" && davRes != nil && !davRes.Reachable {
+		ok = false
+	}
+	resp := gin.H{
+		"ok":          ok,
 		"source":      srcRes,
 		"destination": dstRes,
-	})
+	}
+	if davRes != nil {
+		resp["dav"] = davRes
+	}
+	ctx.JSON(http.StatusOK, resp)
 }
 
 func validateDomainPayload(d *model.Domain) error {
 	for _, field := range []string{
 		d.Name, d.DisplayName, d.SourceProvider, d.SourceServer, d.SourceDomainSuffix,
-		d.DestProvider, d.DestServer, d.DestDomainSuffix,
+		d.DestProvider, d.DestServer, d.DestDomainSuffix, d.DestDAVURL,
 	} {
 		if strings.ContainsAny(field, "\r\n\x00") {
 			return errors.New("control characters are not allowed")
@@ -302,6 +363,11 @@ func validateDomainPayload(d *model.Domain) error {
 	if _, _, err := imap.ValidateServerAddress(dstSrv, dstDefPort); err != nil {
 		return err
 	}
+	davURL, err := store.ValidateDAVURL(d.DestDAVURL)
+	if err != nil {
+		return err
+	}
+	d.DestDAVURL = davURL
 	return nil
 }
 

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"imap-sync/internal/dav"
+	"imap-sync/internal/ews"
 	"imap-sync/internal/i18n"
 	"imap-sync/internal/imap"
 	"imap-sync/internal/model"
@@ -49,6 +51,10 @@ type validateStepRequest struct {
 	DestinationPort    int           `json:"dest_port" form:"dest_port"`
 	DestTLSMode        model.TLSMode `json:"dest_tls_mode" form:"dest_tls_mode"`
 	DestSkipTLS        *bool         `json:"dest_skip_tls_verify" form:"dest_skip_tls_verify"`
+	SyncMail           *bool         `json:"sync_mail" form:"sync_mail"`
+	SyncCalendar       bool          `json:"sync_calendar" form:"sync_calendar"`
+	SyncContacts       bool          `json:"sync_contacts" form:"sync_contacts"`
+	DestDAVURL         string        `json:"dest_dav_url" form:"dest_dav_url"`
 }
 
 type taskCreateRequest struct {
@@ -65,6 +71,32 @@ type taskCreateRequest struct {
 	DestinationPort     int           `json:"dest_port" form:"dest_port"`
 	DestTLSMode         model.TLSMode `json:"dest_tls_mode" form:"dest_tls_mode"`
 	DestSkipTLSVerify   *bool         `json:"dest_skip_tls_verify" form:"dest_skip_tls_verify"`
+	SyncMail            *bool         `json:"sync_mail" form:"sync_mail"`
+	SyncCalendar        bool          `json:"sync_calendar" form:"sync_calendar"`
+	SyncContacts        bool          `json:"sync_contacts" form:"sync_contacts"`
+	DestDAVURL          string        `json:"dest_dav_url" form:"dest_dav_url"`
+}
+
+func resolveSyncScope(syncMailPtr *bool, syncCalendar, syncContacts bool) (bool, bool, bool) {
+	syncMail := true
+	if syncMailPtr != nil {
+		syncMail = *syncMailPtr
+	}
+	return syncMail, syncCalendar, syncContacts
+}
+
+func validateSyncScopeAndDAV(lang string, sourceTLSMode model.TLSMode, syncMail, syncCalendar, syncContacts bool, rawDAVURL string) (string, error) {
+	if !syncMail && !syncCalendar && !syncContacts {
+		return "", errors.New(i18n.T(lang, "index.scope_required_error"))
+	}
+	if sourceTLSMode != model.TLSModeEWS && (syncCalendar || syncContacts) {
+		return "", errors.New(i18n.T(lang, "index.scope_ews_only_error"))
+	}
+	davURL, err := store.ValidateDAVURL(rawDAVURL)
+	if err != nil {
+		return "", err
+	}
+	return davURL, nil
 }
 
 func normalizeAccountWithSuffix(account, suffix string) string {
@@ -174,6 +206,12 @@ func (s *Server) handleValidateStep(ctx *gin.Context) {
 	}
 
 	dom := s.resolveDomain(ctx.Request.Context(), req.DomainID)
+	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
+	if !syncMail && !syncCalendar && !syncContacts {
+		ctx.JSON(http.StatusBadRequest, gin.H{"valid": false, "success": false, "error": i18n.T(lang, "index.scope_required_error")})
+		return
+	}
+
 	var ep imap.Endpoint
 	if side == "source" {
 		acc := firstNonEmpty(req.Account, req.SourceAccount)
@@ -189,6 +227,10 @@ func (s *Server) handleValidateStep(ctx *gin.Context) {
 			skip = req.SourceSkipTLS
 		}
 		ep = buildSideEndpoint(dom, "source", srv, port, mode, skip, acc, pass)
+		if ep.TLSMode != model.TLSModeEWS && (syncCalendar || syncContacts) {
+			ctx.JSON(http.StatusBadRequest, gin.H{"valid": false, "success": false, "error": i18n.T(lang, "index.scope_ews_only_error")})
+			return
+		}
 	} else {
 		acc := firstNonEmpty(req.Account, req.DestinationAccount)
 		pass := firstNonEmpty(req.Password, req.DestinationPass)
@@ -205,40 +247,142 @@ func (s *Server) handleValidateStep(ctx *gin.Context) {
 		ep = buildSideEndpoint(dom, "destination", srv, port, mode, skip, acc, pass)
 	}
 
-	if err := imap.ValidateCredentialInput(ep.Server, ep.Account, ep.Password); err != nil {
+	davURL := strings.TrimSpace(req.DestDAVURL)
+	if davURL == "" && dom != nil {
+		davURL = dom.DestDAVURL
+	}
+	cleanDAVURL, davURLErr := store.ValidateDAVURL(davURL)
+	if davURLErr != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{
 			"valid":      false,
 			"success":    false,
 			"error_type": "invalid",
-			"error":      err.Error(),
+			"error":      davURLErr.Error(),
 		})
 		return
+	}
+
+	needIMAP := side == "source" || syncMail || cleanDAVURL == ""
+	needDAV := side == "destination" && (syncCalendar || syncContacts)
+
+	if needIMAP {
+		if err := imap.ValidateCredentialInput(ep.Server, ep.Account, ep.Password); err != nil {
+			ctx.JSON(http.StatusBadRequest, gin.H{
+				"valid":      false,
+				"success":    false,
+				"error_type": "invalid",
+				"error":      err.Error(),
+			})
+			return
+		}
+	} else {
+		if err := validateAccountPasswordInput(ep.Account, ep.Password); err != nil {
+			ctx.JSON(http.StatusBadRequest, gin.H{
+				"valid":      false,
+				"success":    false,
+				"error_type": "invalid",
+				"error":      err.Error(),
+			})
+			return
+		}
 	}
 
 	valCtx, cancel := context.WithTimeout(ctx.Request.Context(), perItemValidationTimeout)
 	defer cancel()
 
-	if err := s.validator.ValidateCredentials(valCtx, ep); err != nil {
-		errType := classifyIMAPValidationErr(err)
-		msg := friendlyValidationError(lang, errType, err)
-		ctx.JSON(http.StatusOK, gin.H{
-			"valid":      false,
-			"success":    false,
-			"side":       side,
-			"account":    ep.Account,
-			"error_type": errType,
-			"error":      msg,
-			"message":    msg,
-		})
+	if side == "source" {
+		if err := s.validator.ValidateCredentials(valCtx, ep); err != nil {
+			errType := classifyIMAPValidationErr(err)
+			msg := friendlyValidationError(lang, errType, err)
+			ctx.JSON(http.StatusOK, gin.H{
+				"valid":      false,
+				"success":    false,
+				"side":       side,
+				"account":    ep.Account,
+				"error_type": errType,
+				"error":      msg,
+				"message":    msg,
+			})
+			return
+		}
+
+		resp := gin.H{
+			"valid":   true,
+			"success": true,
+			"side":    side,
+			"account": ep.Account,
+		}
+		if ep.TLSMode == model.TLSModeEWS && (syncCalendar || syncContacts) {
+			calCount, contactsCount := queryEWSScopeCounts(valCtx, ep, syncCalendar, syncContacts)
+			if calCount != nil {
+				resp["calendar_count"] = *calCount
+			}
+			if contactsCount != nil {
+				resp["contacts_count"] = *contactsCount
+			}
+		}
+		ctx.JSON(http.StatusOK, resp)
 		return
 	}
 
-	ctx.JSON(http.StatusOK, gin.H{
-		"valid":   true,
-		"success": true,
+	var (
+		imapErr error
+		davErr  error
+		wg      sync.WaitGroup
+	)
+	if syncMail {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			imapErr = s.validator.ValidateCredentials(valCtx, ep)
+		}()
+	}
+	if needDAV {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			davErr = validateDestinationDAV(valCtx, cleanDAVURL, ep)
+		}()
+	}
+	wg.Wait()
+
+	valid := true
+	var errType, errMsg, davErrMsg string
+	if syncMail && imapErr != nil {
+		valid = false
+		errType = classifyIMAPValidationErr(imapErr)
+		errMsg = friendlyValidationError(lang, errType, imapErr)
+	}
+	if needDAV && davErr != nil {
+		valid = false
+		davErrType := classifyDAVValidationErr(davErr)
+		davErrMsg = friendlyDAVValidationError(lang, davErrType, davErr)
+		if errMsg == "" {
+			errType = davErrType
+			errMsg = davErrMsg
+		} else {
+			errMsg = errMsg + " | DAV: " + davErrMsg
+		}
+	}
+
+	resp := gin.H{
+		"valid":   valid,
+		"success": valid,
 		"side":    side,
 		"account": ep.Account,
-	})
+	}
+	if needDAV {
+		resp["dav_valid"] = davErr == nil
+		if davErr != nil {
+			resp["dav_error"] = davErrMsg
+		}
+	}
+	if !valid {
+		resp["error_type"] = errType
+		resp["error"] = errMsg
+		resp["message"] = errMsg
+	}
+	ctx.JSON(http.StatusOK, resp)
 }
 
 func (s *Server) handleValidateStats(ctx *gin.Context) {
@@ -336,6 +480,7 @@ func (s *Server) handleListTasks(ctx *gin.Context) {
 }
 
 func (s *Server) handleCreateTask(ctx *gin.Context) {
+	lang := s.resolveLang(ctx)
 	var req taskCreateRequest
 	if err := ctx.ShouldBind(&req); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
@@ -345,6 +490,13 @@ func (s *Server) handleCreateTask(ctx *gin.Context) {
 	dom := s.resolveDomain(ctx.Request.Context(), req.DomainID)
 	srcEP := buildSideEndpoint(dom, "source", req.SourceServer, req.SourcePort, req.SourceTLSMode, req.SourceSkipTLSVerify, req.SourceAccount, req.SourcePassword)
 	dstEP := buildSideEndpoint(dom, "destination", req.DestinationServer, req.DestinationPort, req.DestTLSMode, req.DestSkipTLSVerify, req.DestinationAccount, req.DestinationPassword)
+
+	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
+	destDAVURL, err := validateSyncScopeAndDAV(lang, srcEP.TLSMode, syncMail, syncCalendar, syncContacts, req.DestDAVURL)
+	if err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
 
 	task := model.Task{
 		SourceAccount:       srcEP.Account,
@@ -359,7 +511,10 @@ func (s *Server) handleCreateTask(ctx *gin.Context) {
 		DestTLSMode:         dstEP.TLSMode,
 		DestSkipTLSVerify:   dstEP.SkipTLSVerify,
 		DestinationPassword: dstEP.Password,
-		SyncMail:            true,
+		SyncMail:            syncMail,
+		SyncCalendar:        syncCalendar,
+		SyncContacts:        syncContacts,
+		DestDAVURL:          destDAVURL,
 	}
 	if dom != nil {
 		did := dom.ID
@@ -372,14 +527,15 @@ func (s *Server) handleCreateTask(ctx *gin.Context) {
 		return
 	}
 
-	var (
-		created *model.Task
-		err     error
-	)
+	var created *model.Task
 	if s.manager != nil {
 		created, err = s.manager.EnqueueTask(ctx.Request.Context(), &task)
 	} else {
-		task.Steps = syncer.NewInitialSteps(s.resolveLang(ctx))
+		if task.SourceTLSMode == model.TLSModeEWS {
+			task.Steps = syncer.NewInitialStepsForScope(lang, task.SyncMail, task.SyncCalendar, task.SyncContacts)
+		} else {
+			task.Steps = syncer.NewInitialSteps(lang)
+		}
 		created, err = s.store.CreateTask(ctx.Request.Context(), &task)
 	}
 	if err != nil {
@@ -860,6 +1016,121 @@ func friendlyValidationError(lang, errType string, err error) string {
 	default:
 		return err.Error()
 	}
+}
+
+func classifyDAVValidationErr(err error) string {
+	switch {
+	case errors.Is(err, dav.ErrAuthFailed):
+		return "auth"
+	case errors.Is(err, dav.ErrTLSFailed):
+		return "tls"
+	case errors.Is(err, dav.ErrConnectionFailed), errors.Is(err, dav.ErrNotFound), errors.Is(err, dav.ErrForbidden), errors.Is(err, dav.ErrConflict):
+		return "connection"
+	case errors.Is(err, dav.ErrInvalidInput):
+		return "invalid"
+	default:
+		return "unknown"
+	}
+}
+
+func friendlyDAVValidationError(lang, errType string, err error) string {
+	if errType == "auth" {
+		return i18n.T(lang, "index.auth_failed") + " (" + err.Error() + ")"
+	}
+	return err.Error()
+}
+
+func validateAccountPasswordInput(account, password string) error {
+	if strings.TrimSpace(account) == "" || password == "" {
+		return fmt.Errorf("%w: account and password are required", imap.ErrInvalidInput)
+	}
+	if strings.ContainsAny(account, "\r\n\x00 \t\v\f") || strings.ContainsAny(password, "\r\n\x00") {
+		return fmt.Errorf("%w: invalid characters in credentials", imap.ErrInvalidInput)
+	}
+	if strings.HasPrefix(account, "-") {
+		return fmt.Errorf("%w: account cannot start with '-'", imap.ErrInvalidInput)
+	}
+	return nil
+}
+
+func queryEWSScopeCounts(ctx context.Context, ep imap.Endpoint, wantCal, wantContacts bool) (*int, *int) {
+	if !wantCal && !wantContacts {
+		return nil, nil
+	}
+	countCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	cli, err := ews.NewClient(ews.Config{
+		Server:        ep.Server,
+		Port:          ep.Port,
+		SkipTLSVerify: ep.SkipTLSVerify,
+		Username:      ep.Account,
+		Password:      ep.Password,
+		Timeout:       8 * time.Second,
+	})
+	if err != nil {
+		return nil, nil
+	}
+	defer cli.Close()
+
+	var (
+		calCount      *int
+		contactsCount *int
+		wg            sync.WaitGroup
+	)
+	if wantCal {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			folders, fErr := cli.ListCalendarFolders(countCtx)
+			if fErr != nil {
+				return
+			}
+			total := 0
+			for _, f := range folders {
+				if f.TotalCount > 0 {
+					total += f.TotalCount
+				}
+			}
+			calCount = &total
+		}()
+	}
+	if wantContacts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			folders, fErr := cli.ListContactFolders(countCtx)
+			if fErr != nil {
+				return
+			}
+			total := 0
+			for _, f := range folders {
+				if f.TotalCount > 0 {
+					total += f.TotalCount
+				}
+			}
+			contactsCount = &total
+		}()
+	}
+	wg.Wait()
+	return calCount, contactsCount
+}
+
+func validateDestinationDAV(ctx context.Context, davURL string, ep imap.Endpoint) error {
+	cli, err := dav.NewClient(dav.Config{
+		BaseURL:       davURL,
+		DestServer:    ep.Server,
+		Username:      ep.Account,
+		Password:      ep.Password,
+		SkipTLSVerify: ep.SkipTLSVerify,
+		Timeout:       perItemValidationTimeout,
+	})
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	_, err = cli.Discover(ctx)
+	return err
 }
 
 func localizeTask(t *model.Task, lang string) {

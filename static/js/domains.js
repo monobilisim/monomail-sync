@@ -71,6 +71,8 @@
     document.getElementById("dom-dst-tls").value = d.dest_tls_mode || "tls";
     document.getElementById("dom-dst-skip-tls").checked = Boolean(d.dest_skip_tls_verify);
     document.getElementById("dom-dst-suffix").value = d.dest_domain_suffix || "";
+    var davEl = document.getElementById("dom-dst-dav-url");
+    if (davEl) davEl.value = d.dest_dav_url || "";
 
     toggleTLSWarning("src");
     toggleTLSWarning("dst");
@@ -105,18 +107,27 @@
         (res.destination.reachable ? t("domains.test_dest_ok") + " (" + res.destination.latency_ms + "ms)" : (res.destination.error || t("index.connection_failed")));
       content.appendChild(el("div", "text-sm", dstText));
     }
+    if (res && res.dav) {
+      var davTarget = res.dav.url ? " (" + res.dav.url + ")" : "";
+      var davText = t("domains.dav_test_label") + davTarget + ": " +
+        (res.dav.reachable ? t("domains.test_dav_ok") + " (" + res.dav.latency_ms + "ms)" : (res.dav.error || t("domains.test_dav_fail")));
+      content.appendChild(el("div", "text-sm", davText));
+    }
 
     box.appendChild(content);
     box.classList.remove("hidden");
   }
 
-  function buildServerSummaryBox(label, server, port, tlsMode, skipTLS, suffix) {
+  function buildServerSummaryBox(label, server, port, tlsMode, skipTLS, suffix, davURL) {
     var box = el("div", "server-box");
     box.appendChild(el("div", "fw-bold", label));
     box.appendChild(el("div", "mono", (server || "-") + ":" + (port || 993)));
     box.appendChild(el("div", "text-sm text-muted", MMS.tlsLabel(tlsMode)));
     if (suffix) {
       box.appendChild(el("div", "text-sm mono", suffix));
+    }
+    if (davURL) {
+      box.appendChild(el("div", "text-sm mono text-muted", davURL));
     }
     if (skipTLS) {
       box.appendChild(el("span", "badge badge-warning mt-sm", t("domains.skip_tls_verify")));
@@ -167,7 +178,8 @@
           d.dest_port,
           d.dest_tls_mode,
           d.dest_skip_tls_verify,
-          d.dest_domain_suffix
+          d.dest_domain_suffix,
+          d.dest_dav_url
         ));
         card.appendChild(servers);
 
@@ -287,7 +299,8 @@
           dest_port: parseInt(document.getElementById("dom-dst-port").value || "993", 10),
           dest_tls_mode: document.getElementById("dom-dst-tls").value,
           dest_skip_tls_verify: Boolean(document.getElementById("dom-dst-skip-tls").checked),
-          dest_domain_suffix: (document.getElementById("dom-dst-suffix").value || "").trim()
+          dest_domain_suffix: (document.getElementById("dom-dst-suffix").value || "").trim(),
+          dest_dav_url: ((document.getElementById("dom-dst-dav-url") || {}).value || "").trim()
         };
 
         var saveBtn = document.getElementById("domain-save-btn");

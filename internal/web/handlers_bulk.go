@@ -48,6 +48,10 @@ type bulkRequest struct {
 	DestinationPort     int            `json:"dest_port"`
 	DestTLSMode         model.TLSMode  `json:"dest_tls_mode"`
 	DestSkipTLSVerify   *bool          `json:"dest_skip_tls_verify"`
+	SyncMail            *bool          `json:"sync_mail"`
+	SyncCalendar        bool           `json:"sync_calendar"`
+	SyncContacts        bool           `json:"sync_contacts"`
+	DestDAVURL          string         `json:"dest_dav_url"`
 }
 
 type bulkValidateItemResult struct {
@@ -137,6 +141,18 @@ func (s *Server) handleBulkValidate(ctx *gin.Context) {
 		return
 	}
 
+	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
+	probeSrcEP := buildSideEndpoint(dom, "source", req.SourceServer, req.SourcePort, req.SourceTLSMode, req.SourceSkipTLSVerify, "", "")
+	destDAVURL, scopeErr := validateSyncScopeAndDAV(lang, probeSrcEP.TLSMode, syncMail, syncCalendar, syncContacts, req.DestDAVURL)
+	if scopeErr != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": scopeErr.Error()})
+		return
+	}
+	if destDAVURL == "" && dom != nil {
+		destDAVURL = dom.DestDAVURL
+	}
+	needDAV := syncCalendar || syncContacts
+
 	rc := http.NewResponseController(ctx.Writer)
 	_ = rc.SetWriteDeadline(time.Now().Add(5 * time.Minute))
 
@@ -170,28 +186,43 @@ func (s *Server) handleBulkValidate(ctx *gin.Context) {
 			itemCtx, cancel := context.WithTimeout(ctx.Request.Context(), perItemValidationTimeout)
 			defer cancel()
 
-			var srcErr, dstErr error
+			var srcErr, dstIMAPErr, dstDAVErr error
 			var sideWg sync.WaitGroup
-			sideWg.Add(2)
+			sideWg.Add(1)
 			go func() {
 				defer sideWg.Done()
 				srcErr = s.validator.ValidateCredentials(itemCtx, srcEP)
 			}()
-			go func() {
-				defer sideWg.Done()
-				dstErr = s.validator.ValidateCredentials(itemCtx, dstEP)
-			}()
+			if syncMail {
+				sideWg.Add(1)
+				go func() {
+					defer sideWg.Done()
+					dstIMAPErr = s.validator.ValidateCredentials(itemCtx, dstEP)
+				}()
+			}
+			if needDAV {
+				sideWg.Add(1)
+				go func() {
+					defer sideWg.Done()
+					dstDAVErr = validateDestinationDAV(itemCtx, destDAVURL, dstEP)
+				}()
+			}
 			sideWg.Wait()
 
 			item.SourceValid = srcErr == nil
-			item.DestValid = dstErr == nil
+			item.DestValid = dstIMAPErr == nil && dstDAVErr == nil
 			item.Valid = item.SourceValid && item.DestValid
 			if srcErr != nil {
 				item.SourceError = srcErr.Error()
 			}
-			if dstErr != nil {
-				item.DestError = dstErr.Error()
+			var dstErrParts []string
+			if dstIMAPErr != nil {
+				dstErrParts = append(dstErrParts, dstIMAPErr.Error())
 			}
+			if dstDAVErr != nil {
+				dstErrParts = append(dstErrParts, "DAV: "+dstDAVErr.Error())
+			}
+			item.DestError = strings.Join(dstErrParts, "; ")
 			results[pos] = item
 		}(i, row)
 	}
@@ -219,6 +250,14 @@ func (s *Server) handleBulkStart(ctx *gin.Context) {
 		return
 	}
 
+	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
+	probeSrcEP := buildSideEndpoint(dom, "source", req.SourceServer, req.SourcePort, req.SourceTLSMode, req.SourceSkipTLSVerify, "", "")
+	destDAVURL, scopeErr := validateSyncScopeAndDAV(lang, probeSrcEP.TLSMode, syncMail, syncCalendar, syncContacts, req.DestDAVURL)
+	if scopeErr != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"error": scopeErr.Error()})
+		return
+	}
+
 	tasks := make([]model.Task, 0, len(rows))
 	for _, r := range rows {
 		if !r.Valid {
@@ -241,7 +280,10 @@ func (s *Server) handleBulkStart(ctx *gin.Context) {
 			DestTLSMode:         dstEP.TLSMode,
 			DestSkipTLSVerify:   dstEP.SkipTLSVerify,
 			DestinationPassword: dstEP.Password,
-			SyncMail:            true,
+			SyncMail:            syncMail,
+			SyncCalendar:        syncCalendar,
+			SyncContacts:        syncContacts,
+			DestDAVURL:          destDAVURL,
 		}
 		if dom != nil {
 			did := dom.ID
@@ -278,7 +320,11 @@ func (s *Server) handleBulkStart(ctx *gin.Context) {
 		created, err = s.manager.EnqueueBulkJob(ctx.Request.Context(), &job, tasks)
 	} else {
 		for i := range tasks {
-			tasks[i].Steps = syncer.NewInitialSteps(lang)
+			if tasks[i].SourceTLSMode == model.TLSModeEWS {
+				tasks[i].Steps = syncer.NewInitialStepsForScope(lang, tasks[i].SyncMail, tasks[i].SyncCalendar, tasks[i].SyncContacts)
+			} else {
+				tasks[i].Steps = syncer.NewInitialSteps(lang)
+			}
 		}
 		created, err = s.store.CreateBulkJob(ctx.Request.Context(), &job, tasks)
 	}

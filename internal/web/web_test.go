@@ -147,10 +147,10 @@ func (r *fakeSyncRunner) Run(ctx context.Context, task model.Task, logBasename s
 
 func testTemplateFS() fstest.MapFS {
 	return fstest.MapFS{
-		"login.html": &fstest.MapFile{Data: []byte(`<!doctype html><html><head><meta name="csrf-token" content="{{.CSRFToken}}"></head><body><h1>LOGIN</h1><p>{{.Error}}</p><form method="post" action="/auth/login"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"></form></body></html>`)},
-		"index.html": &fstest.MapFile{Data: []byte(`<!doctype html><html><head><meta name="csrf-token" content="{{.CSRFToken}}"></head><body><h1>INDEX {{.Lang}}</h1><div>{{if .ActiveDomain}}{{.ActiveDomain.Name}}{{end}}</div></body></html>`)},
+		"login.html":   &fstest.MapFile{Data: []byte(`<!doctype html><html><head><meta name="csrf-token" content="{{.CSRFToken}}"></head><body><h1>LOGIN</h1><p>{{.Error}}</p><form method="post" action="/auth/login"><input type="hidden" name="csrf_token" value="{{.CSRFToken}}"></form></body></html>`)},
+		"index.html":   &fstest.MapFile{Data: []byte(`<!doctype html><html><head><meta name="csrf-token" content="{{.CSRFToken}}"></head><body><h1>INDEX {{.Lang}}</h1><div>{{if .ActiveDomain}}{{.ActiveDomain.Name}}{{end}}</div></body></html>`)},
 		"domains.html": &fstest.MapFile{Data: []byte(`<!doctype html><html><head><meta name="csrf-token" content="{{.CSRFToken}}"></head><body><h1>DOMAINS</h1></body></html>`)},
-		"admin.html": &fstest.MapFile{Data: []byte(`<!doctype html><html><head><meta name="csrf-token" content="{{.CSRFToken}}"></head><body><h1>ADMIN {{.Username}}</h1></body></html>`)},
+		"admin.html":   &fstest.MapFile{Data: []byte(`<!doctype html><html><head><meta name="csrf-token" content="{{.CSRFToken}}"></head><body><h1>ADMIN {{.Username}}</h1></body></html>`)},
 	}
 }
 
@@ -1136,5 +1136,503 @@ func TestLoginPageLatencyNoPerRequestBcrypt(t *testing.T) {
 	}
 	if elapsed >= 500*time.Millisecond {
 		t.Fatalf("GET /login took too long (%v); per-request bcrypt regression suspected", elapsed)
+	}
+}
+
+func TestCreateTaskSyncScopeValidation(t *testing.T) {
+	env := setupTestEnv(t, config.RateLimitConfig{}, nil, nil)
+	cookies, csrf := performLogin(t, env.router, "admin", "SecretPass123!")
+
+	// Active seeded domain uses IMAP (tls).
+	// 1) Legacy request omitting sync_mail -> defaults to SyncMail=true, 201 Created.
+	wLegacy := doJSONReq(env.router, http.MethodPost, "/api/tasks", map[string]any{
+		"source_account":       "legacy",
+		"source_password":      "p1",
+		"destination_account":  "legacy",
+		"destination_password": "p2",
+	}, cookies, csrf)
+	if wLegacy.Code != http.StatusCreated {
+		t.Fatalf("legacy POST /api/tasks = %d %s", wLegacy.Code, wLegacy.Body.String())
+	}
+	var legacyResp struct {
+		Task model.Task `json:"task"`
+	}
+	_ = json.Unmarshal(wLegacy.Body.Bytes(), &legacyResp)
+	if !legacyResp.Task.SyncMail || legacyResp.Task.SyncCalendar || legacyResp.Task.SyncContacts {
+		t.Fatalf("expected legacy task SyncMail=true only, got %+v", legacyResp.Task)
+	}
+
+	// 2) Request on IMAP domain with sync_calendar=true -> 400 Bad Request.
+	wIMAPCal := doJSONReq(env.router, http.MethodPost, "/api/tasks", map[string]any{
+		"source_account":       "imapcal",
+		"source_password":      "p1",
+		"destination_account":  "imapcal",
+		"destination_password": "p2",
+		"sync_mail":            true,
+		"sync_calendar":        true,
+	}, cookies, csrf)
+	if wIMAPCal.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for IMAP with sync_calendar=true, got %d %s", wIMAPCal.Code, wIMAPCal.Body.String())
+	}
+
+	// Create an EWS domain.
+	wDom := doJSONReq(env.router, http.MethodPost, "/api/domains", map[string]any{
+		"name":            "ews.example.com",
+		"source_server":   "mail.ews.example.com",
+		"source_port":     443,
+		"source_tls_mode": "ews",
+		"dest_server":     "imap.dest.example.com",
+		"dest_port":       993,
+		"dest_tls_mode":   "tls",
+		"dest_dav_url":    "https://dav.dest.example.com/dav/",
+	}, cookies, csrf)
+	if wDom.Code != http.StatusCreated {
+		t.Fatalf("create EWS domain = %d %s", wDom.Code, wDom.Body.String())
+	}
+	var domResp struct {
+		Domain model.Domain `json:"domain"`
+	}
+	_ = json.Unmarshal(wDom.Body.Bytes(), &domResp)
+	ewsDomID := domResp.Domain.ID
+
+	// 3) Request on EWS domain with all scopes false -> 400 Bad Request.
+	wEmpty := doJSONReq(env.router, http.MethodPost, "/api/tasks", map[string]any{
+		"domain_id":            ewsDomID,
+		"source_account":       "u@ews.example.com",
+		"source_password":      "p1",
+		"destination_account":  "u@dest.example.com",
+		"destination_password": "p2",
+		"sync_mail":            false,
+		"sync_calendar":        false,
+		"sync_contacts":        false,
+	}, cookies, csrf)
+	if wEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when all sync scopes false, got %d %s", wEmpty.Code, wEmpty.Body.String())
+	}
+
+	// 4) Request on EWS domain with sync_mail=false, sync_calendar=true, sync_contacts=true -> 201 Created with flags persisted.
+	wEWS := doJSONReq(env.router, http.MethodPost, "/api/tasks", map[string]any{
+		"domain_id":            ewsDomID,
+		"source_account":       "u@ews.example.com",
+		"source_password":      "p1",
+		"destination_account":  "u@dest.example.com",
+		"destination_password": "p2",
+		"sync_mail":            false,
+		"sync_calendar":        true,
+		"sync_contacts":        true,
+	}, cookies, csrf)
+	if wEWS.Code != http.StatusCreated {
+		t.Fatalf("EWS POST /api/tasks = %d %s", wEWS.Code, wEWS.Body.String())
+	}
+	var ewsResp struct {
+		Task model.Task `json:"task"`
+	}
+	_ = json.Unmarshal(wEWS.Body.Bytes(), &ewsResp)
+	if ewsResp.Task.SyncMail || !ewsResp.Task.SyncCalendar || !ewsResp.Task.SyncContacts {
+		t.Fatalf("expected SyncMail=false, SyncCalendar=true, SyncContacts=true, got %+v", ewsResp.Task)
+	}
+	persisted, err := env.store.GetTask(context.Background(), ewsResp.Task.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if persisted.SyncMail || !persisted.SyncCalendar || !persisted.SyncContacts {
+		t.Fatalf("persisted scope mismatch: %+v", persisted)
+	}
+	if persisted.DestDAVURL != "https://dav.dest.example.com/dav/" {
+		t.Fatalf("expected inherited DestDAVURL, got %q", persisted.DestDAVURL)
+	}
+}
+
+func TestBulkStartPassesSyncScopeToAllTasks(t *testing.T) {
+	env := setupTestEnv(t, config.RateLimitConfig{}, nil, nil)
+	cookies, csrf := performLogin(t, env.router, "admin", "SecretPass123!")
+
+	// Bulk on IMAP domain with sync_calendar=true -> 400 Bad Request.
+	wIMAP := doJSONReq(env.router, http.MethodPost, "/api/bulk", map[string]any{
+		"name":          "IMAP Bad Bulk",
+		"accounts":      "a,p1,a,p2\n",
+		"sync_mail":     true,
+		"sync_calendar": true,
+	}, cookies, csrf)
+	if wIMAP.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for IMAP bulk with sync_calendar=true, got %d %s", wIMAP.Code, wIMAP.Body.String())
+	}
+
+	// Create EWS domain.
+	wDom := doJSONReq(env.router, http.MethodPost, "/api/domains", map[string]any{
+		"name":            "ewsbulk.example.com",
+		"source_server":   "mail.ewsbulk.example.com",
+		"source_port":     443,
+		"source_tls_mode": "ews",
+		"dest_server":     "imap.dest.example.com",
+		"dest_port":       993,
+		"dest_tls_mode":   "tls",
+	}, cookies, csrf)
+	if wDom.Code != http.StatusCreated {
+		t.Fatalf("create EWS domain = %d %s", wDom.Code, wDom.Body.String())
+	}
+	var domResp struct {
+		Domain model.Domain `json:"domain"`
+	}
+	_ = json.Unmarshal(wDom.Body.Bytes(), &domResp)
+
+	wBulk := doJSONReq(env.router, http.MethodPost, "/api/bulk", map[string]any{
+		"name":          "EWS Calendar & Contacts",
+		"domain_id":     domResp.Domain.ID,
+		"accounts":      "u1@ews.com,p1,u1@dest.com,p2\nu2@ews.com,p3,u2@dest.com,p4\n",
+		"sync_mail":     false,
+		"sync_calendar": true,
+		"sync_contacts": true,
+		"dest_dav_url":  "https://dav.custom.example.com/dav",
+	}, cookies, csrf)
+	if wBulk.Code != http.StatusCreated {
+		t.Fatalf("POST /api/bulk = %d %s", wBulk.Code, wBulk.Body.String())
+	}
+	var bulkResp struct {
+		Job model.BulkJob `json:"job"`
+	}
+	_ = json.Unmarshal(wBulk.Body.Bytes(), &bulkResp)
+	if len(bulkResp.Job.Tasks) != 2 {
+		t.Fatalf("expected 2 tasks, got %d", len(bulkResp.Job.Tasks))
+	}
+	for _, tk := range bulkResp.Job.Tasks {
+		if tk.SyncMail || !tk.SyncCalendar || !tk.SyncContacts {
+			t.Fatalf("expected child task scope (false,true,true), got (%v,%v,%v)", tk.SyncMail, tk.SyncCalendar, tk.SyncContacts)
+		}
+		if tk.DestDAVURL != "https://dav.custom.example.com/dav" {
+			t.Fatalf("expected DestDAVURL propagated, got %q", tk.DestDAVURL)
+		}
+	}
+}
+
+func TestDomainDestDAVURLAPI(t *testing.T) {
+	env := setupTestEnv(t, config.RateLimitConfig{}, nil, nil)
+	cookies, csrf := performLogin(t, env.router, "admin", "SecretPass123!")
+
+	// Invalid http:// URL -> 400
+	wBad := doJSONReq(env.router, http.MethodPost, "/api/domains", map[string]any{
+		"name":            "baddav.example.com",
+		"source_server":   "mail.baddav.example.com",
+		"source_port":     443,
+		"source_tls_mode": "ews",
+		"dest_server":     "imap.dest.example.com",
+		"dest_port":       993,
+		"dest_tls_mode":   "tls",
+		"dest_dav_url":    "http://mail.example.com/dav/",
+	}, cookies, csrf)
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for http:// dest_dav_url, got %d %s", wBad.Code, wBad.Body.String())
+	}
+
+	// Valid https:// URL -> 201
+	wGood := doJSONReq(env.router, http.MethodPost, "/api/domains", map[string]any{
+		"name":            "gooddav.example.com",
+		"source_server":   "mail.gooddav.example.com",
+		"source_port":     443,
+		"source_tls_mode": "ews",
+		"dest_server":     "imap.dest.example.com",
+		"dest_port":       993,
+		"dest_tls_mode":   "tls",
+		"dest_dav_url":    "https://mail.example.com/dav/",
+	}, cookies, csrf)
+	if wGood.Code != http.StatusCreated {
+		t.Fatalf("expected 201 for https:// dest_dav_url, got %d %s", wGood.Code, wGood.Body.String())
+	}
+	var domResp struct {
+		Domain model.Domain `json:"domain"`
+	}
+	_ = json.Unmarshal(wGood.Body.Bytes(), &domResp)
+	if domResp.Domain.DestDAVURL != "https://mail.example.com/dav/" {
+		t.Fatalf("expected DestDAVURL persisted, got %q", domResp.Domain.DestDAVURL)
+	}
+
+	// Update clears dest_dav_url to ""
+	wUpd := doJSONReq(env.router, http.MethodPut, "/api/domains/"+formatInt(int(domResp.Domain.ID)), map[string]any{
+		"name":            "gooddav.example.com",
+		"source_server":   "mail.gooddav.example.com",
+		"source_port":     443,
+		"source_tls_mode": "ews",
+		"dest_server":     "imap.dest.example.com",
+		"dest_port":       993,
+		"dest_tls_mode":   "tls",
+		"dest_dav_url":    "",
+	}, cookies, csrf)
+	if wUpd.Code != http.StatusOK {
+		t.Fatalf("PUT /api/domains/:id = %d %s", wUpd.Code, wUpd.Body.String())
+	}
+	var updResp struct {
+		Domain model.Domain `json:"domain"`
+	}
+	_ = json.Unmarshal(wUpd.Body.Bytes(), &updResp)
+	if updResp.Domain.DestDAVURL != "" {
+		t.Fatalf("expected DestDAVURL cleared to empty, got %q", updResp.Domain.DestDAVURL)
+	}
+}
+
+func TestDomainTestDAVReachability(t *testing.T) {
+	davSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}))
+	defer davSrv.Close()
+
+	env := setupTestEnv(t, config.RateLimitConfig{}, nil, nil)
+	cookies, csrf := performLogin(t, env.router, "admin", "SecretPass123!")
+
+	wDom := doJSONReq(env.router, http.MethodPost, "/api/domains", map[string]any{
+		"name":                 "ews-dav-test.example.com",
+		"source_server":        "mail.ews.example.com",
+		"source_port":          443,
+		"source_tls_mode":      "ews",
+		"dest_server":          "imap.dest.example.com",
+		"dest_port":            993,
+		"dest_tls_mode":        "tls",
+		"dest_skip_tls_verify": true,
+		"dest_dav_url":         davSrv.URL + "/dav/",
+	}, cookies, csrf)
+	if wDom.Code != http.StatusCreated {
+		t.Fatalf("create domain = %d %s", wDom.Code, wDom.Body.String())
+	}
+	var domResp struct {
+		Domain model.Domain `json:"domain"`
+	}
+	_ = json.Unmarshal(wDom.Body.Bytes(), &domResp)
+
+	wTest := doJSONReq(env.router, http.MethodPost, "/api/domains/"+formatInt(int(domResp.Domain.ID))+"/test", nil, cookies, csrf)
+	if wTest.Code != http.StatusOK {
+		t.Fatalf("POST /api/domains/:id/test = %d %s", wTest.Code, wTest.Body.String())
+	}
+	var testResp struct {
+		OK  bool `json:"ok"`
+		DAV *struct {
+			Reachable bool   `json:"reachable"`
+			URL       string `json:"url"`
+			LatencyMs int64  `json:"latency_ms"`
+			Error     string `json:"error"`
+		} `json:"dav"`
+	}
+	_ = json.Unmarshal(wTest.Body.Bytes(), &testResp)
+	if !testResp.OK || testResp.DAV == nil || !testResp.DAV.Reachable || testResp.DAV.URL != davSrv.URL+"/dav/" {
+		t.Fatalf("unexpected DAV reachability test result: %+v (%s)", testResp, wTest.Body.String())
+	}
+
+	// Invalid override URL with embedded secret must fail without echoing the secret.
+	wBadTest := doJSONReq(env.router, http.MethodPost, "/api/domains/"+formatInt(int(domResp.Domain.ID))+"/test", map[string]any{
+		"dest_dav_url": "https://user:supersecret@bad.example.com/dav/",
+	}, cookies, csrf)
+	if wBadTest.Code != http.StatusOK {
+		t.Fatalf("POST /api/domains/:id/test invalid override = %d %s", wBadTest.Code, wBadTest.Body.String())
+	}
+	if strings.Contains(wBadTest.Body.String(), "supersecret") {
+		t.Fatalf("response leaked embedded credential: %s", wBadTest.Body.String())
+	}
+	var badResp struct {
+		OK  bool `json:"ok"`
+		DAV *struct {
+			Reachable bool   `json:"reachable"`
+			Error     string `json:"error"`
+		} `json:"dav"`
+	}
+	_ = json.Unmarshal(wBadTest.Body.Bytes(), &badResp)
+	if badResp.OK || badResp.DAV == nil || badResp.DAV.Reachable || badResp.DAV.Error == "" {
+		t.Fatalf("expected invalid DAV URL to report reachable=false, got %+v", badResp)
+	}
+}
+
+func TestValidateStepEWSCountsAndDestinationDAV(t *testing.T) {
+	ewsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+		switch {
+		case strings.Contains(body, `Id="calendar"`):
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:CalendarFolder><t:FolderId Id="cal-primary"/></t:CalendarFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="root-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`))
+		case strings.Contains(body, `Id="contacts"`):
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:ContactsFolder><t:FolderId Id="con-primary"/></t:ContactsFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="root-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`))
+		case strings.Contains(body, `folder:FolderClass`) && strings.Contains(body, `calendar`):
+			fallthrough
+		case strings.Contains(body, `<t:DistinguishedFolderId Id="msgfolderroot"/>`) && strings.Contains(body, `Calendar`):
+			w.WriteHeader(http.StatusBadRequest)
+		case strings.Contains(body, "<m:FindFolder"):
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindFolderResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="2" IncludesLastItemInRange="true"><t:Folders>
+    <t:CalendarFolder><t:FolderId Id="cal-primary"/><t:ParentFolderId Id="root-id"/><t:DisplayName>Calendar</t:DisplayName><t:TotalCount>7</t:TotalCount><t:FolderClass>IPF.Appointment</t:FolderClass></t:CalendarFolder>
+    <t:ContactsFolder><t:FolderId Id="con-primary"/><t:ParentFolderId Id="root-id"/><t:DisplayName>Contacts</t:DisplayName><t:TotalCount>15</t:TotalCount><t:FolderClass>IPF.Contact</t:FolderClass></t:ContactsFolder>
+  </t:Folders></m:RootFolder>
+</m:FindFolderResponseMessage></m:ResponseMessages></m:FindFolderResponse></s:Body></s:Envelope>`))
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer ewsSrv.Close()
+
+	davSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "u@dest.example.com" || pass != "goodpass" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusMultiStatus)
+		switch r.URL.Path {
+		case "/dav/":
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:current-user-principal><D:href>/dav/u/</D:href></D:current-user-principal></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>`)
+		default:
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
+  <D:response><D:href>/dav/u/</D:href><D:propstat><D:prop>
+    <C:calendar-home-set><D:href>/dav/u/</D:href></C:calendar-home-set>
+    <CA:addressbook-home-set><D:href>/dav/u/</D:href></CA:addressbook-home-set>
+  </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>`)
+		}
+	}))
+	defer davSrv.Close()
+
+	env := setupTestEnv(t, config.RateLimitConfig{}, nil, nil)
+	cookies, csrf := performLogin(t, env.router, "admin", "SecretPass123!")
+
+	wDom := doJSONReq(env.router, http.MethodPost, "/api/domains", map[string]any{
+		"name":                   "ews-val.example.com",
+		"source_server":          ewsSrv.URL + "/ews/exchange.asmx",
+		"source_port":            443,
+		"source_tls_mode":        "ews",
+		"source_skip_tls_verify": true,
+		"dest_server":            "imap.dest.example.com",
+		"dest_port":              993,
+		"dest_tls_mode":          "tls",
+		"dest_skip_tls_verify":   true,
+		"dest_dav_url":           davSrv.URL + "/dav/",
+	}, cookies, csrf)
+	if wDom.Code != http.StatusCreated {
+		t.Fatalf("create EWS domain = %d %s", wDom.Code, wDom.Body.String())
+	}
+	var domResp struct {
+		Domain model.Domain `json:"domain"`
+	}
+	_ = json.Unmarshal(wDom.Body.Bytes(), &domResp)
+
+	// 1) Source EWS step returns calendar_count and contacts_count.
+	wSrc := doJSONReq(env.router, http.MethodPost, "/api/validate/step", map[string]any{
+		"side":            "source",
+		"domain_id":       domResp.Domain.ID,
+		"source_account":  "u@ews.example.com",
+		"source_password": "p1",
+		"sync_mail":       true,
+		"sync_calendar":   true,
+		"sync_contacts":   true,
+	}, cookies, csrf)
+	if wSrc.Code != http.StatusOK {
+		t.Fatalf("source validate-step = %d %s", wSrc.Code, wSrc.Body.String())
+	}
+	var srcResp struct {
+		Valid         bool `json:"valid"`
+		CalendarCount *int `json:"calendar_count"`
+		ContactsCount *int `json:"contacts_count"`
+	}
+	_ = json.Unmarshal(wSrc.Body.Bytes(), &srcResp)
+	if !srcResp.Valid || srcResp.CalendarCount == nil || *srcResp.CalendarCount != 7 || srcResp.ContactsCount == nil || *srcResp.ContactsCount != 15 {
+		t.Fatalf("unexpected source validate-step response: %s", wSrc.Body.String())
+	}
+
+	// 2) Destination with sync_mail=false skips IMAP login and validates DAV.
+	env.validator.failAccounts["u@dest.example.com"] = errors.New("imap should not be called")
+	callsBefore := env.validator.calls
+	wDstOK := doJSONReq(env.router, http.MethodPost, "/api/validate/step", map[string]any{
+		"side":                 "destination",
+		"domain_id":            domResp.Domain.ID,
+		"destination_account":  "u@dest.example.com",
+		"destination_password": "goodpass",
+		"sync_mail":            false,
+		"sync_calendar":        true,
+		"sync_contacts":        true,
+	}, cookies, csrf)
+	if wDstOK.Code != http.StatusOK {
+		t.Fatalf("dest validate-step = %d %s", wDstOK.Code, wDstOK.Body.String())
+	}
+	if env.validator.calls != callsBefore {
+		t.Fatalf("expected IMAP validator to be skipped when sync_mail=false")
+	}
+	var dstOKResp struct {
+		Valid    bool  `json:"valid"`
+		DAVValid *bool `json:"dav_valid"`
+	}
+	_ = json.Unmarshal(wDstOK.Body.Bytes(), &dstOKResp)
+	if !dstOKResp.Valid || dstOKResp.DAVValid == nil || !*dstOKResp.DAVValid {
+		t.Fatalf("expected valid=true, dav_valid=true, got %s", wDstOK.Body.String())
+	}
+
+	// 3) Destination DAV auth failure returns valid=false, dav_valid=false, dav_error non-empty.
+	wDstBad := doJSONReq(env.router, http.MethodPost, "/api/validate/step", map[string]any{
+		"side":                 "destination",
+		"domain_id":            domResp.Domain.ID,
+		"destination_account":  "u@dest.example.com",
+		"destination_password": "wrongpass",
+		"sync_mail":            false,
+		"sync_calendar":        true,
+	}, cookies, csrf)
+	if wDstBad.Code != http.StatusOK {
+		t.Fatalf("dest bad validate-step = %d %s", wDstBad.Code, wDstBad.Body.String())
+	}
+	var dstBadResp struct {
+		Valid    bool   `json:"valid"`
+		DAVValid *bool  `json:"dav_valid"`
+		DAVError string `json:"dav_error"`
+	}
+	_ = json.Unmarshal(wDstBad.Body.Bytes(), &dstBadResp)
+	if dstBadResp.Valid || dstBadResp.DAVValid == nil || *dstBadResp.DAVValid || dstBadResp.DAVError == "" {
+		t.Fatalf("expected valid=false, dav_valid=false, dav_error set, got %s", wDstBad.Body.String())
+	}
+}
+
+func TestRealTemplatesParse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv(crypto.EncryptionKeyEnv, "0123456789abcdef0123456789abcdef")
+	st, err := store.Open(filepath.Join(t.TempDir(), "tmpl.db"))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer func() { _ = st.Close() }()
+
+	r, err := NewRouter(Options{
+		TemplateFS: os.DirFS(filepath.Join("..", "..", "templates")),
+		StaticFS:   os.DirFS(filepath.Join("..", "..", "static")),
+		Favicon:    []byte("ico"),
+		Store:      st,
+		Validator:  &fakeValidator{failAccounts: map[string]error{}},
+	})
+	if err != nil {
+		t.Fatalf("NewRouter with real templates: %v", err)
+	}
+	cookies, _ := performLogin(t, r, "admin", "SecretPass123!")
+
+	for _, p := range []string{"/", "/domains"} {
+		w := doJSONReq(r, http.MethodGet, p, nil, cookies, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", p, w.Code)
+		}
 	}
 }
