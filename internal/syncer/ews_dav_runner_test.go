@@ -1303,3 +1303,178 @@ func TestRunEWSMigrationZimbraUsesRESTCalendarImport(t *testing.T) {
 		t.Fatalf("expected 0 uploads on second run, got restPosts=%d calPuts=%d abPuts=%d", calPosts2, calPuts2, abPuts2)
 	}
 }
+
+func TestRunEWSContactsPreFilterAndPhotoWarn(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		getItemCalls   int
+		getAttachCalls int
+		abItems        = map[string]string{}
+	)
+
+	ewsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+
+		switch {
+		case strings.Contains(body, "<m:GetFolder>"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:ContactsFolder><t:FolderId Id="contacts-root"/></t:ContactsFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="msg-root"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindFolder"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindFolderResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="1" IncludesLastItemInRange="true"><t:Folders>
+    <t:ContactsFolder><t:FolderId Id="contacts-root"/><t:ParentFolderId Id="msg-root"/><t:DisplayName>Contacts</t:DisplayName><t:TotalCount>1</t:TotalCount><t:FolderClass>IPF.Contact</t:FolderClass></t:ContactsFolder>
+  </t:Folders></m:RootFolder>
+</m:FindFolderResponseMessage></m:ResponseMessages></m:FindFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindItem"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="1" IncludesLastItemInRange="true"><t:Items>
+    <t:Contact><t:ItemId Id="c-photo-1"/><t:ItemClass>IPM.Contact</t:ItemClass><t:DisplayName>Zeynep Demir</t:DisplayName></t:Contact>
+  </t:Items></m:RootFolder>
+</m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetItem>"):
+			mu.Lock()
+			getItemCalls++
+			mu.Unlock()
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetItemResponseMessage ResponseClass="Success"><m:Items>
+    <t:Contact>
+      <t:ItemId Id="c-photo-1"/><t:DisplayName>Zeynep Demir</t:DisplayName>
+      <t:HasPicture>true</t:HasPicture>
+      <t:Attachments><t:FileAttachment><t:AttachmentId Id="att-1"/><t:Size>64</t:Size><t:IsContactPhoto>true</t:IsContactPhoto></t:FileAttachment></t:Attachments>
+    </t:Contact>
+  </m:Items></m:GetItemResponseMessage>
+</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetAttachment>"):
+			mu.Lock()
+			getAttachCalls++
+			mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer ewsSrv.Close()
+
+	davSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "PROPFIND":
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusMultiStatus)
+			switch r.URL.Path {
+			case "/caldav/":
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/caldav/</D:href><D:propstat><D:prop><D:current-user-principal><D:href>/caldav/u/</D:href></D:current-user-principal></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
+			case "/caldav/u/":
+				if r.Header.Get("Depth") == "0" {
+					_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:CA="urn:ietf:params:xml:ns:carddav"><D:response><D:href>/caldav/u/</D:href><D:propstat><D:prop><CA:addressbook-home-set><D:href>/caldav/u/</D:href></CA:addressbook-home-set></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
+				} else {
+					_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:CA="urn:ietf:params:xml:ns:carddav"><D:response><D:href>/caldav/u/Contacts/</D:href><D:propstat><D:prop><D:displayname>Contacts</D:displayname><D:resourcetype><D:collection/><CA:addressbook/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
+				}
+			default:
+				mu.Lock()
+				var sb strings.Builder
+				sb.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/caldav/u/Contacts/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
+				for href := range abItems {
+					sb.WriteString(`<D:response><D:href>` + href + `</D:href><D:propstat><D:prop><D:getetag>"e1"</D:getetag><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
+				}
+				sb.WriteString(`</D:multistatus>`)
+				mu.Unlock()
+				_, _ = io.WriteString(w, sb.String())
+			}
+		case "REPORT":
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusMultiStatus)
+			mu.Lock()
+			var sb strings.Builder
+			sb.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:CA="urn:ietf:params:xml:ns:carddav">`)
+			for href, data := range abItems {
+				sb.WriteString(`<D:response><D:href>` + href + `</D:href><D:propstat><D:prop><D:getetag>"e1"</D:getetag><CA:address-data><![CDATA[` + data + `]]></CA:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
+			}
+			sb.WriteString(`</D:multistatus>`)
+			mu.Unlock()
+			_, _ = io.WriteString(w, sb.String())
+		case http.MethodPut:
+			raw, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			abItems[r.URL.Path] = string(raw)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer davSrv.Close()
+
+	ewsHost, ewsPortStr, _ := net.SplitHostPort(strings.TrimPrefix(ewsSrv.URL, "https://"))
+	ewsPort, _ := strconv.Atoi(ewsPortStr)
+	ewsPool := x509.NewCertPool()
+	ewsPool.AddCert(ewsSrv.Certificate())
+	davPool := x509.NewCertPool()
+	davPool.AddCert(davSrv.Certificate())
+
+	logDir := t.TempDir()
+	runner := NewImapsyncRunner(logDir)
+	runner.Language = "en"
+	runner.EWSRootCAs = ewsPool
+	runner.DAVRootCAs = davPool
+
+	task := model.Task{
+		ID:                  808,
+		SourceAccount:       "ali@example.com",
+		SourcePassword:      "src-pass",
+		SourceServer:        ewsHost,
+		SourcePort:          ewsPort,
+		SourceTLSMode:       model.TLSModeEWS,
+		DestinationAccount:  "ali@example.com",
+		DestinationPassword: "dst-pass",
+		DestDAVURL:          davSrv.URL + "/caldav/",
+		SyncMail:            false,
+		SyncCalendar:        false,
+		SyncContacts:        true,
+	}
+
+	res1 := runner.Run(context.Background(), task, "task_808_1.log", nil)
+	if res1.Status != model.TaskStatusDone || res1.ContactsCopied != 1 {
+		t.Fatalf("run 1: status=%s copied=%d err=%q", res1.Status, res1.ContactsCopied, res1.ErrorDetail)
+	}
+	logBytes, err := os.ReadFile(filepath.Join(logDir, "task_808_1.log"))
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	if !strings.Contains(string(logBytes), "WARN: contact photo skipped for") {
+		t.Fatalf("expected PhotoWarn WARN log line, got:\n%s", string(logBytes))
+	}
+
+	// Second run: pre-filtering by DeterministicContactUID must avoid GetItem and GetAttachment completely.
+	mu.Lock()
+	getItemCalls = 0
+	getAttachCalls = 0
+	mu.Unlock()
+
+	res2 := runner.Run(context.Background(), task, "task_808_2.log", nil)
+	if res2.Status != model.TaskStatusDone || res2.ContactsCopied != 0 {
+		t.Fatalf("run 2: status=%s copied=%d err=%q", res2.Status, res2.ContactsCopied, res2.ErrorDetail)
+	}
+	mu.Lock()
+	gotItems, gotAttach := getItemCalls, getAttachCalls
+	mu.Unlock()
+	if gotItems != 0 || gotAttach != 0 {
+		t.Fatalf("expected 0 GetItem and 0 GetAttachment calls on retry, got items=%d attach=%d", gotItems, gotAttach)
+	}
+}

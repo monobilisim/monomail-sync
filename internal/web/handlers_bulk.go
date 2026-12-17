@@ -144,7 +144,7 @@ func (s *Server) handleBulkValidate(ctx *gin.Context) {
 	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
 	probeSrcEP := buildSideEndpoint(dom, "source", req.SourceServer, req.SourcePort, req.SourceTLSMode, req.SourceSkipTLSVerify, "", "")
 	rawDAVURL := req.DestDAVURL
-	if strings.TrimSpace(rawDAVURL) == "" && dom != nil {
+	if strings.TrimSpace(rawDAVURL) == "" && store.ShouldInheritDomainDAVURL(req.DestinationServer, dom) {
 		rawDAVURL = dom.DestDAVURL
 	}
 	destDAVURL, scopeErr := validateSyncScopeAndDAV(lang, probeSrcEP.TLSMode, syncMail, syncCalendar, syncContacts, rawDAVURL)
@@ -244,7 +244,7 @@ func (s *Server) handleBulkStart(ctx *gin.Context) {
 	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
 	probeSrcEP := buildSideEndpoint(dom, "source", req.SourceServer, req.SourcePort, req.SourceTLSMode, req.SourceSkipTLSVerify, "", "")
 	rawDAVURL := req.DestDAVURL
-	if strings.TrimSpace(rawDAVURL) == "" && dom != nil {
+	if strings.TrimSpace(rawDAVURL) == "" && store.ShouldInheritDomainDAVURL(req.DestinationServer, dom) {
 		rawDAVURL = dom.DestDAVURL
 	}
 	destDAVURL, scopeErr := validateSyncScopeAndDAV(lang, probeSrcEP.TLSMode, syncMail, syncCalendar, syncContacts, rawDAVURL)

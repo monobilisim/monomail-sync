@@ -581,17 +581,17 @@ func (s *Store) recoverOnStartup() error {
 	activeDomain, _ := s.GetActiveDomain(context.Background())
 
 	type legacyRow struct {
-		id       int64
-		srcSrv   string
-		srcPort  int
-		srcMode  string
-		srcPass  string
-		dstSrv   string
-		dstPort  int
-		dstMode  string
-		dstPass  string
-		created  int64
-		started  int64
+		id      int64
+		srcSrv  string
+		srcPort int
+		srcMode string
+		srcPass string
+		dstSrv  string
+		dstPort int
+		dstMode string
+		dstPass string
+		created int64
+		started int64
 	}
 
 	rows, err := s.db.Query(`

@@ -810,6 +810,99 @@ func TestTaskSyncScopePersistenceRetryAndComplete(t *testing.T) {
 	}
 }
 
+func TestCreateTaskDestDAVURLInheritanceOnDestServerOverride(t *testing.T) {
+	dbPath := setupTestEnv(t, "admin")
+	ctx := context.Background()
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	dom, err := s.CreateDomain(ctx, &model.Domain{
+		Name:          "dav-inherit.example.com",
+		SourceServer:  "ews.example.com",
+		SourcePort:    443,
+		SourceTLSMode: model.TLSModeEWS,
+		DestServer:    "imap.dest.example.com",
+		DestPort:      993,
+		DestTLSMode:   model.TLSModeTLS,
+		DestDAVURL:    "https://dav.dest.example.com/dav/",
+	})
+	if err != nil {
+		t.Fatalf("CreateDomain: %v", err)
+	}
+
+	// Empty destination_server inherits dom.DestDAVURL.
+	emptyOverride, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &dom.ID,
+		SourceAccount:       "a@ews.example.com",
+		SourcePassword:      "p1",
+		DestinationAccount:  "a@dest.example.com",
+		DestinationPassword: "p2",
+		SyncCalendar:        true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask empty override: %v", err)
+	}
+	if emptyOverride.DestDAVURL != "https://dav.dest.example.com/dav/" {
+		t.Fatalf("empty override DestDAVURL = %q, want inherited %q", emptyOverride.DestDAVURL, dom.DestDAVURL)
+	}
+
+	// Same host (case-insensitive + port) inherits dom.DestDAVURL.
+	sameHostOverride, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &dom.ID,
+		SourceAccount:       "b@ews.example.com",
+		SourcePassword:      "p1",
+		DestinationAccount:  "b@dest.example.com",
+		DestinationServer:   "IMAP.DEST.EXAMPLE.COM:993",
+		DestinationPassword: "p2",
+		SyncCalendar:        true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask same-host override: %v", err)
+	}
+	if sameHostOverride.DestDAVURL != "https://dav.dest.example.com/dav/" {
+		t.Fatalf("same-host override DestDAVURL = %q, want inherited %q", sameHostOverride.DestDAVURL, dom.DestDAVURL)
+	}
+
+	// Different destination_server host without explicit DestDAVURL must NOT inherit dom.DestDAVURL.
+	diffHostOverride, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &dom.ID,
+		SourceAccount:       "c@ews.example.com",
+		SourcePassword:      "p1",
+		DestinationAccount:  "c@other.example.com",
+		DestinationServer:   "mail.other.example.com",
+		DestinationPassword: "p2",
+		SyncCalendar:        true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask different-host override: %v", err)
+	}
+	if diffHostOverride.DestDAVURL != "" {
+		t.Fatalf("different-host override DestDAVURL = %q, want empty", diffHostOverride.DestDAVURL)
+	}
+
+	// Different destination_server with explicit DestDAVURL uses the explicit URL.
+	diffHostExplicit, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &dom.ID,
+		SourceAccount:       "d@ews.example.com",
+		SourcePassword:      "p1",
+		DestinationAccount:  "d@other.example.com",
+		DestinationServer:   "mail.other.example.com",
+		DestinationPassword: "p2",
+		SyncCalendar:        true,
+		DestDAVURL:          "https://dav.other.example.com/dav/",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask different-host explicit DestDAVURL: %v", err)
+	}
+	if diffHostExplicit.DestDAVURL != "https://dav.other.example.com/dav/" {
+		t.Fatalf("explicit override DestDAVURL = %q, want %q", diffHostExplicit.DestDAVURL, "https://dav.other.example.com/dav/")
+	}
+}
+
 func TestDomainsMissingDestDAVURLMigration(t *testing.T) {
 	dbPath := setupTestEnv(t, "admin")
 	ctx := context.Background()

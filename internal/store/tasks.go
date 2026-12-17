@@ -276,7 +276,7 @@ func (s *Store) insertTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) (*m
 	if err != nil {
 		return nil, err
 	}
-	if destDAVURL == "" && dom != nil {
+	if destDAVURL == "" && ShouldInheritDomainDAVURL(t.DestinationServer, dom) {
 		destDAVURL, err = ValidateDAVURL(dom.DestDAVURL)
 		if err != nil {
 			return nil, err

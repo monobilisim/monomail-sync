@@ -32,11 +32,16 @@ type ContactItemSummary struct {
 	DisplayName string
 }
 
+func (s ContactItemSummary) IsDistList() bool {
+	return isDistListClass(s.ItemClass)
+}
+
 type ContactCard struct {
 	ID          string
 	UID         string
 	DisplayName string
 	RawVCard    []byte
+	PhotoWarn   string
 	Skipped     bool
 	SkipReason  string
 	Err         error
@@ -399,10 +404,11 @@ func (c *Client) ListContactItems(ctx context.Context, folderID string) ([]Conta
 }
 
 type fetchedContactRaw struct {
-	raw     RawContact
-	skipped bool
-	reason  string
-	err     error
+	raw       RawContact
+	photoWarn string
+	skipped   bool
+	reason    string
+	err       error
 }
 
 func isDistListClass(itemClass string) bool {
@@ -446,7 +452,7 @@ func (c *Client) FetchContactsBatch(ctx context.Context, items []ContactItemSumm
 
 		fetched, err := c.fetchContactsBatchWithFallback(ctx, chunkIDs)
 		if err != nil {
-			if errors.Is(err, ErrAuthFailed) || ctx.Err() != nil || len(pendingIdx) == 1 {
+			if errors.Is(err, ErrAuthFailed) || ctx.Err() != nil {
 				return nil, err
 			}
 			for _, origIdx := range chunkIdx {
@@ -506,6 +512,7 @@ func (c *Client) FetchContactsBatch(ctx context.Context, items []ContactItemSumm
 				UID:         uid,
 				DisplayName: dn,
 				RawVCard:    vcardBytes,
+				PhotoWarn:   fc.photoWarn,
 			}
 		}
 	}
@@ -591,6 +598,7 @@ func (c *Client) fetchContactsBatchOnce(ctx context.Context, itemIDs []string) (
 		}
 
 		rc := xmlContactToRaw(it)
+		var photoWarn string
 		if it.HasPicture {
 			if att, ok := selectContactPhotoAttachment(it.Attachments.FileAttachments); ok && att.Size <= MaxContactPhotoBytes {
 				photo, photoType, photoErr := c.resolveContactPhoto(ctx, att)
@@ -601,13 +609,14 @@ func (c *Client) fetchContactsBatchOnce(ctx context.Context, itemIDs []string) (
 					if errors.Is(photoErr, ErrAuthFailed) {
 						return nil, photoErr
 					}
+					photoWarn = photoErr.Error()
 				} else {
 					rc.Photo = photo
 					rc.PhotoType = photoType
 				}
 			}
 		}
-		out[i] = fetchedContactRaw{raw: rc}
+		out[i] = fetchedContactRaw{raw: rc, photoWarn: photoWarn}
 	}
 	return out, nil
 }

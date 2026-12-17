@@ -1755,3 +1755,198 @@ func TestRealTemplatesParse(t *testing.T) {
 		}
 	}
 }
+
+func TestDestDAVURLInheritanceOnDestServerOverride(t *testing.T) {
+	var davHits atomic.Int32
+	davSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		davHits.Add(1)
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusMultiStatus)
+		switch r.URL.Path {
+		case "/dav/":
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:current-user-principal><D:href>/dav/u/</D:href></D:current-user-principal></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>`)
+		default:
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
+  <D:response><D:href>/dav/u/</D:href><D:propstat><D:prop>
+    <C:calendar-home-set><D:href>/dav/u/</D:href></C:calendar-home-set>
+    <CA:addressbook-home-set><D:href>/dav/u/</D:href></CA:addressbook-home-set>
+  </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>`)
+		}
+	}))
+	defer davSrv.Close()
+
+	env := setupTestEnv(t, config.RateLimitConfig{}, nil, nil)
+	cookies, csrf := performLogin(t, env.router, "admin", "SecretPass123!")
+
+	wDom := doJSONReq(env.router, http.MethodPost, "/api/domains", map[string]any{
+		"name":                 "override-check.example.com",
+		"source_server":        "mail.ews.example.com",
+		"source_port":          443,
+		"source_tls_mode":      "ews",
+		"dest_server":          "imap.dest.example.com",
+		"dest_port":            993,
+		"dest_tls_mode":        "tls",
+		"dest_skip_tls_verify": true,
+		"dest_dav_url":         davSrv.URL + "/dav/",
+	}, cookies, csrf)
+	if wDom.Code != http.StatusCreated {
+		t.Fatalf("create EWS domain = %d %s", wDom.Code, wDom.Body.String())
+	}
+	var domResp struct {
+		Domain model.Domain `json:"domain"`
+	}
+	_ = json.Unmarshal(wDom.Body.Bytes(), &domResp)
+	domID := domResp.Domain.ID
+	wantInherited := davSrv.URL + "/dav/"
+
+	// 1) POST /api/tasks: empty or same-host destination_server inherits dom.DestDAVURL; different host does not.
+	createTask := func(dstSrv, explicitDAV string) model.Task {
+		body := map[string]any{
+			"domain_id":            domID,
+			"source_account":       "u@ews.example.com",
+			"source_password":      "p1",
+			"destination_account":  "u@dest.example.com",
+			"destination_password": "p2",
+			"sync_mail":            false,
+			"sync_calendar":        true,
+		}
+		if dstSrv != "" {
+			body["destination_server"] = dstSrv
+		}
+		if explicitDAV != "" {
+			body["dest_dav_url"] = explicitDAV
+		}
+		w := doJSONReq(env.router, http.MethodPost, "/api/tasks", body, cookies, csrf)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST /api/tasks (dstSrv=%q) = %d %s", dstSrv, w.Code, w.Body.String())
+		}
+		var resp struct {
+			Task model.Task `json:"task"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return resp.Task
+	}
+
+	if tk := createTask("", ""); tk.DestDAVURL != wantInherited {
+		t.Fatalf("task empty destination_server: DestDAVURL = %q, want %q", tk.DestDAVURL, wantInherited)
+	}
+	if tk := createTask("IMAP.DEST.EXAMPLE.COM:993", ""); tk.DestDAVURL != wantInherited {
+		t.Fatalf("task same-host destination_server: DestDAVURL = %q, want %q", tk.DestDAVURL, wantInherited)
+	}
+	if tk := createTask("mail.other.example.com", ""); tk.DestDAVURL != "" {
+		t.Fatalf("task overridden destination_server: DestDAVURL = %q, want empty", tk.DestDAVURL)
+	}
+	if tk := createTask("mail.other.example.com", "https://dav.other.example.com/dav/"); tk.DestDAVURL != "https://dav.other.example.com/dav/" {
+		t.Fatalf("task overridden destination_server with explicit URL: DestDAVURL = %q", tk.DestDAVURL)
+	}
+
+	// 2) POST /api/bulk: empty or same-host inherits; different host does not.
+	createBulk := func(dstSrv string) []model.Task {
+		body := map[string]any{
+			"name":          "Bulk Override Test",
+			"domain_id":     domID,
+			"accounts":      "u1@ews.com,p1,u1@dest.com,p2\n",
+			"sync_mail":     false,
+			"sync_calendar": true,
+		}
+		if dstSrv != "" {
+			body["destination_server"] = dstSrv
+		}
+		w := doJSONReq(env.router, http.MethodPost, "/api/bulk", body, cookies, csrf)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST /api/bulk (dstSrv=%q) = %d %s", dstSrv, w.Code, w.Body.String())
+		}
+		var resp struct {
+			Job model.BulkJob `json:"job"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return resp.Job.Tasks
+	}
+
+	if tasks := createBulk(""); len(tasks) != 1 || tasks[0].DestDAVURL != wantInherited {
+		t.Fatalf("bulk empty destination_server: got %+v, want %q", tasks, wantInherited)
+	}
+	if tasks := createBulk("IMAP.DEST.EXAMPLE.COM"); len(tasks) != 1 || tasks[0].DestDAVURL != wantInherited {
+		t.Fatalf("bulk same-host destination_server: got %+v, want %q", tasks, wantInherited)
+	}
+	if tasks := createBulk("mail.other.example.com"); len(tasks) != 1 || tasks[0].DestDAVURL != "" {
+		t.Fatalf("bulk overridden destination_server: got %+v, want empty DestDAVURL", tasks)
+	}
+
+	// 3) POST /api/validate/step (destination): same-host hits dom.DestDAVURL; overridden host does not hit dom.DestDAVURL.
+	doStep := func(dstSrv string, timeout time.Duration) (int, string) {
+		payload, _ := json.Marshal(map[string]any{
+			"side":                 "destination",
+			"domain_id":            domID,
+			"destination_account":  "u@dest.example.com",
+			"destination_password": "p2",
+			"destination_server":   dstSrv,
+			"sync_mail":            false,
+			"sync_calendar":        true,
+		})
+		ctx := context.Background()
+		var cancel context.CancelFunc
+		if timeout > 0 {
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/validate/step", bytes.NewReader(payload)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrf)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		env.router.ServeHTTP(w, req)
+		return w.Code, w.Body.String()
+	}
+
+	davHits.Store(0)
+	if code, body := doStep("IMAP.DEST.EXAMPLE.COM:993", 0); code != http.StatusOK || davHits.Load() == 0 {
+		t.Fatalf("expected same-host validate-step to hit dom.DestDAVURL, code=%d hits=%d body=%s", code, davHits.Load(), body)
+	}
+	davHits.Store(0)
+	if code, body := doStep("192.0.2.1", 150*time.Millisecond); code != http.StatusOK || davHits.Load() != 0 {
+		t.Fatalf("expected overridden-host validate-step NOT to hit dom.DestDAVURL, code=%d hits=%d body=%s", code, davHits.Load(), body)
+	}
+
+	// 4) POST /api/bulk/validate: same-host hits dom.DestDAVURL; overridden host does not.
+	doBulkValidate := func(dstSrv string, timeout time.Duration) (int, string) {
+		payload, _ := json.Marshal(map[string]any{
+			"domain_id":          domID,
+			"accounts":           "u1@ews.com,p1,u1@dest.com,p2\n",
+			"destination_server": dstSrv,
+			"sync_mail":          false,
+			"sync_calendar":      true,
+		})
+		ctx := context.Background()
+		var cancel context.CancelFunc
+		if timeout > 0 {
+			ctx, cancel = context.WithTimeout(ctx, timeout)
+			defer cancel()
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/bulk/validate", bytes.NewReader(payload)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", csrf)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		env.router.ServeHTTP(w, req)
+		return w.Code, w.Body.String()
+	}
+
+	davHits.Store(0)
+	if code, body := doBulkValidate("IMAP.DEST.EXAMPLE.COM", 0); code != http.StatusOK || davHits.Load() == 0 {
+		t.Fatalf("expected same-host bulk validate to hit dom.DestDAVURL, code=%d hits=%d body=%s", code, davHits.Load(), body)
+	}
+	davHits.Store(0)
+	if code, body := doBulkValidate("192.0.2.1", 150*time.Millisecond); code != http.StatusOK || davHits.Load() != 0 {
+		t.Fatalf("expected overridden-host bulk validate NOT to hit dom.DestDAVURL, code=%d hits=%d body=%s", code, davHits.Load(), body)
+	}
+}

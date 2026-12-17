@@ -134,6 +134,36 @@ func ValidateDAVURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
+func normalizeServerHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		s = strings.TrimSpace(h)
+	} else if strings.Count(s, ":") == 1 {
+		parts := strings.SplitN(s, ":", 2)
+		if n, convErr := strconv.Atoi(strings.TrimSpace(parts[1])); convErr == nil && n > 0 && n <= 65535 {
+			s = strings.TrimSpace(parts[0])
+		}
+	}
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func ShouldInheritDomainDAVURL(overrideDestServer string, dom *model.Domain) bool {
+	if dom == nil || strings.TrimSpace(dom.DestDAVURL) == "" {
+		return false
+	}
+	if strings.TrimSpace(overrideDestServer) == "" {
+		return true
+	}
+	overrideHost := normalizeServerHost(overrideDestServer)
+	domHost := normalizeServerHost(dom.DestServer)
+	return overrideHost != "" && domHost != "" && overrideHost == domHost
+}
+
 func normalizeDomainInput(d *model.Domain) error {
 	if d == nil {
 		return fmt.Errorf("%w: nil domain", ErrInvalidInput)

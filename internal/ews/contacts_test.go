@@ -995,3 +995,95 @@ func TestFetchContactsBatchPropagatesAuthAndCancelDuringGetAttachment(t *testing
 		}
 	})
 }
+
+func TestDeterministicContactUIDPhotoWarnAndDistListErrorIsolation(t *testing.T) {
+	itemID := "AAMkAGI2THVSAAA="
+	wantUID := DeterministicContactUID(itemID)
+	_, vcardUID := ContactToVCard3(RawContact{ID: itemID, DisplayName: "Ali Veli"})
+	if wantUID != vcardUID {
+		t.Fatalf("DeterministicContactUID = %q, ContactToVCard3 UID = %q", wantUID, vcardUID)
+	}
+	if !strings.HasPrefix(wantUID, "ews-contact-") || len(wantUID) != len("ews-contact-")+24 {
+		t.Fatalf("unexpected DeterministicContactUID format: %q", wantUID)
+	}
+
+	// Non-auth/non-context photo error populates PhotoWarn without failing the contact.
+	t.Run("photo_warn_preserved", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			bodyBytes, _ := io.ReadAll(r.Body)
+			body := string(bodyBytes)
+			if strings.Contains(body, "<m:GetAttachment>") {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types" xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages">
+  <soap:Body>
+    <m:GetItemResponse>
+      <m:ResponseMessages>
+        <m:GetItemResponseMessage ResponseClass="Success">
+          <m:Items>
+            <t:Contact>
+              <t:ItemId Id="c-photo-err"/>
+              <t:ItemClass>IPM.Contact</t:ItemClass>
+              <t:DisplayName>Photo Warn</t:DisplayName>
+              <t:HasPicture>true</t:HasPicture>
+              <t:Attachments>
+                <t:FileAttachment>
+                  <t:AttachmentId Id="att-broken"/>
+                  <t:Size>100</t:Size>
+                  <t:IsContactPhoto>true</t:IsContactPhoto>
+                </t:FileAttachment>
+              </t:Attachments>
+            </t:Contact>
+          </m:Items>
+        </m:GetItemResponseMessage>
+      </m:ResponseMessages>
+    </m:GetItemResponse>
+  </soap:Body>
+</soap:Envelope>`)
+		}))
+		defer srv.Close()
+
+		c := newTestEWSClient(t, srv)
+		cards, err := c.FetchContactsBatch(context.Background(), []ContactItemSummary{
+			{ID: "c-photo-err", ItemClass: "IPM.Contact", DisplayName: "Photo Warn"},
+		})
+		if err != nil {
+			t.Fatalf("FetchContactsBatch failed: %v", err)
+		}
+		if len(cards) != 1 || cards[0].Err != nil || len(cards[0].RawVCard) == 0 {
+			t.Fatalf("expected valid contact card despite photo error, got %+v", cards)
+		}
+		if cards[0].PhotoWarn == "" {
+			t.Fatalf("expected non-empty PhotoWarn when GetAttachment returns 500")
+		}
+	})
+
+	// Single failing contact alongside skipped distlist records per-item Err and preserves Skipped distlist.
+	t.Run("distlist_plus_single_failing_contact", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		c := newTestEWSClient(t, srv)
+		cards, err := c.FetchContactsBatch(context.Background(), []ContactItemSummary{
+			{ID: "dl-1", ItemClass: "IPM.DistList", DisplayName: "Team"},
+			{ID: "c-fail", ItemClass: "IPM.Contact", DisplayName: "Broken Contact"},
+		})
+		if err != nil {
+			t.Fatalf("expected nil batch err when non-auth failure occurs with distlist, got %v", err)
+		}
+		if len(cards) != 2 {
+			t.Fatalf("got %d cards, want 2", len(cards))
+		}
+		if !cards[0].Skipped || cards[0].SkipReason != "distribution list" {
+			t.Fatalf("expected card[0] skipped distlist, got %+v", cards[0])
+		}
+		if cards[1].Err == nil {
+			t.Fatalf("expected card[1].Err to be recorded, got nil")
+		}
+	})
+}

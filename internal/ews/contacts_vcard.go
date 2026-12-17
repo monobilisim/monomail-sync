@@ -11,11 +11,15 @@ import (
 	"unicode/utf8"
 )
 
+func DeterministicContactUID(itemID string) string {
+	sum := sha256.Sum256([]byte(itemID))
+	return fmt.Sprintf("ews-contact-%x", sum[:12])
+}
+
 func ContactToVCard3(in RawContact) ([]byte, string) {
 	uid := strings.TrimSpace(in.UID)
 	if uid == "" {
-		sum := sha256.Sum256([]byte(in.ID))
-		uid = fmt.Sprintf("ews-contact-%x", sum[:12])
+		uid = DeterministicContactUID(in.ID)
 	}
 
 	emails := cleanEmails(in.Emails)

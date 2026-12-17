@@ -258,8 +258,12 @@ func (s *Server) handleValidateStep(ctx *gin.Context) {
 		ep = buildSideEndpoint(dom, "destination", srv, port, mode, skip, acc, pass)
 	}
 
+	var overrideDestServer string
+	if side == "destination" {
+		overrideDestServer = firstNonEmpty(req.Server, req.DestinationServer)
+	}
 	davURL := strings.TrimSpace(req.DestDAVURL)
-	if davURL == "" && dom != nil {
+	if davURL == "" && side == "destination" && store.ShouldInheritDomainDAVURL(overrideDestServer, dom) {
 		davURL = dom.DestDAVURL
 	}
 	cleanDAVURL, davURLErr := store.ValidateDAVURL(davURL)
@@ -485,7 +489,7 @@ func (s *Server) handleCreateTask(ctx *gin.Context) {
 
 	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
 	rawDAVURL := req.DestDAVURL
-	if strings.TrimSpace(rawDAVURL) == "" && dom != nil {
+	if strings.TrimSpace(rawDAVURL) == "" && store.ShouldInheritDomainDAVURL(req.DestinationServer, dom) {
 		rawDAVURL = dom.DestDAVURL
 	}
 	destDAVURL, err := validateSyncScopeAndDAV(lang, srcEP.TLSMode, syncMail, syncCalendar, syncContacts, rawDAVURL)

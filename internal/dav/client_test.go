@@ -213,6 +213,115 @@ func TestDiscoverPrincipalAndWellKnownFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("non-zimbra dav principals path without headers sets IsZimbra false", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "PROPFIND" {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			switch r.URL.Path {
+			case "/dav/":
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:current-user-principal><D:href>/dav/principals/user/u/</D:href></D:current-user-principal>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+			case "/dav/principals/user/u/":
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/dav/principals/user/u/</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:calendar-home-set><D:href>/dav/calendars/user/u/</D:href></C:calendar-home-set>
+        <CA:addressbook-home-set><D:href>/dav/addressbooks/user/u/</D:href></CA:addressbook-home-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c := newTLSClientForTest(t, srv, "", "127.0.0.1:993", "u", "secret")
+		res, err := c.Discover(context.Background())
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if res.IsZimbra {
+			t.Fatalf("expected IsZimbra=false for Cyrus/SabreDAV /dav/principals/ layout without Zimbra headers")
+		}
+		if res.CalendarHomeURL != "https://127.0.0.1/dav/calendars/user/u/" {
+			t.Fatalf("unexpected CalendarHomeURL=%q", res.CalendarHomeURL)
+		}
+	})
+
+	t.Run("zimbra same principal and calendar-home without headers sets IsZimbra true", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "PROPFIND" {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			switch r.URL.Path {
+			case "/dav/":
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:current-user-principal><D:href>/dav/user%40ex.com/</D:href></D:current-user-principal>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+			case "/dav/user@ex.com/":
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/dav/user%40ex.com/</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:calendar-home-set><D:href>/dav/user%40ex.com/</D:href></C:calendar-home-set>
+        <CA:addressbook-home-set><D:href>/dav/user%40ex.com/</D:href></CA:addressbook-home-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c := newTLSClientForTest(t, srv, "", "127.0.0.1:993", "user@ex.com", "secret")
+		res, err := c.Discover(context.Background())
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if !res.IsZimbra {
+			t.Fatalf("expected IsZimbra=true when principal and calendar-home share /dav/<user>/ without headers")
+		}
+	})
+
 	t.Run("well-known same-host https redirect succeeds", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {

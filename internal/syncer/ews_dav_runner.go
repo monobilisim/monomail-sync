@@ -604,12 +604,29 @@ func runEWSContactsStage(
 			sess.overallTotal.Add(int64(len(srcItems) - folder.TotalCount))
 		}
 
-		sess.logf("Contacts [%s]: source=%d, existing=%d", folderName, len(srcItems), len(existingUIDs))
-		if len(srcItems) == 0 {
+		var toCopy []ews.ContactItemSummary
+		skippedHere := 0
+		for _, it := range srcItems {
+			if !it.IsDistList() && uidExists(existingUIDs, ews.DeterministicContactUID(it.ID)) {
+				skippedHere++
+				skippedAtomic.Add(1)
+				sess.overallDone.Add(1)
+				continue
+			}
+			toCopy = append(toCopy, it)
+		}
+
+		sess.logf("Contacts [%s]: source=%d, existing=%d, skipped=%d, to_copy=%d",
+			folderName, len(srcItems), len(existingUIDs), skippedHere, len(toCopy))
+
+		if skippedHere > 0 {
+			sess.updateProgress("sync_contacts", label, foldersDoneBase+idx)
+		}
+		if len(toCopy) == 0 {
 			continue
 		}
 
-		batches := chunkSlice(srcItems, davContactBatch)
+		batches := chunkSlice(toCopy, davContactBatch)
 		workerCount := min(davDefaultWorkers, len(batches))
 
 		stageCtx, cancelStage := context.WithCancel(ctx)
@@ -666,6 +683,9 @@ func runEWSContactsStage(
 								return
 							}
 							continue
+						}
+						if card.PhotoWarn != "" {
+							sess.logf("WARN: contact photo skipped for %q in [%s]: %s", card.DisplayName, folderName, card.PhotoWarn)
 						}
 						if uidExists(existingUIDs, card.UID) {
 							skippedAtomic.Add(1)

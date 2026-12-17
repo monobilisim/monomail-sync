@@ -407,9 +407,12 @@ func (c *Client) Discover(ctx context.Context) (*DiscoveryResult, error) {
 	}
 
 	isZimbra := sawZimbra
-	if !isZimbra && !usedWellKnown && principalURL != "" {
+	if !isZimbra && !usedWellKnown && principalURL != "" && calHomeURL != "" {
 		if pu, pErr := url.Parse(principalURL); pErr == nil {
-			if strings.HasPrefix(c.parsedBase.Path, "/dav/") && strings.HasPrefix(pu.Path, "/dav/") {
+			if strings.HasPrefix(c.parsedBase.Path, "/dav/") &&
+				strings.HasPrefix(pu.Path, "/dav/") &&
+				!strings.Contains(strings.ToLower(pu.Path), "/principals/") &&
+				sameURLPath(principalURL, calHomeURL) {
 				isZimbra = true
 			}
 		}
