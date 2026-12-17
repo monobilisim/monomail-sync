@@ -163,6 +163,9 @@ func BuildImapsyncArgs(task model.Task, passFile1, passFile2, tempDir, logDir, l
 
 	args = append(args,
 		"--addheader",
+		"--automap",
+		"--nofoldersizesatend",
+		"--noexpungeaftereach",
 		"--pidfile", "",
 		"--tmpdir", tempDir,
 		"--logdir", logDir,
@@ -251,6 +254,10 @@ func (r *ImapsyncRunner) Run(ctx context.Context, task model.Task, logBasename s
 
 	if err := os.MkdirAll(logDir, 0750); err != nil {
 		return failResult(fmt.Errorf("create logdir: %w", err), "")
+	}
+
+	if task.SourceTLSMode == model.TLSModeEWS {
+		return r.runEWSToIMAP(ctx, task, safeLog, onProgress)
 	}
 
 	tempDir, err := os.MkdirTemp("", "mms-task-*")

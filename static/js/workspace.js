@@ -881,6 +881,17 @@
     }
   }
 
+  function formatETA(secs) {
+    if (!secs || secs <= 0) return "";
+    if (secs < 60) return secs + "s";
+    var mins = Math.floor(secs / 60);
+    var remSecs = secs % 60;
+    if (mins < 60) return mins + "m " + remSecs + "s";
+    var hrs = Math.floor(mins / 60);
+    var remMins = mins % 60;
+    return hrs + "h " + remMins + "m";
+  }
+
   function buildProgressText(tk) {
     var pct = tk.status === "Done" ? 100 : (tk.progress_percent || 0);
     var parts = [pct + "%", stepLabel(tk.phase)];
@@ -896,8 +907,9 @@
     } else if (tk.messages_copied > 0) {
       parts.push(String(tk.messages_copied));
     }
+    if (tk.bytes_copied) parts.push(tk.bytes_copied);
     if (tk.speed) parts.push(tk.speed);
-    if (tk.eta_seconds > 0) parts.push("ETA " + tk.eta_seconds + "s");
+    if (tk.eta_seconds > 0) parts.push("ETA " + formatETA(tk.eta_seconds));
     return parts.join(" · ");
   }
 
@@ -1374,6 +1386,7 @@
 
     es.addEventListener("task_update", function (evt) {
       try {
+        state.lastTaskEventAt = Date.now();
         applyTaskUpdate(JSON.parse(evt.data));
       } catch (_) {}
     });
@@ -1460,6 +1473,20 @@
       loadTasks();
       loadBulkJobs();
       connectSSE();
+      window.setInterval(function () {
+        if (document.hidden) return;
+        var hasActive = false;
+        for (var i = 0; i < state.tasks.length; i++) {
+          if (state.tasks[i].status === "In Progress" || state.tasks[i].status === "Pending") {
+            hasActive = true;
+            break;
+          }
+        }
+        if (!hasActive) return;
+        if (Date.now() - (state.lastTaskEventAt || 0) >= 4000) {
+          loadTasks();
+        }
+      }, 4000);
     });
   });
 })();

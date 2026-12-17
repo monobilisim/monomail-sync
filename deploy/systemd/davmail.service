@@ -8,7 +8,7 @@ User=davmail
 Group=davmail
 WorkingDirectory=/opt/davmail
 LogsDirectory=davmail
-ExecStart=/usr/bin/java -Xmx512m -Djava.awt.headless=true -cp /opt/davmail/davmail.jar:/opt/davmail/lib/* davmail.DavGateway /etc/davmail/davmail.properties
+ExecStart=/usr/bin/java -Xmx1024m -Djava.awt.headless=true -cp /opt/davmail/davmail.jar:/opt/davmail/lib/* davmail.DavGateway /etc/davmail/davmail.properties
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

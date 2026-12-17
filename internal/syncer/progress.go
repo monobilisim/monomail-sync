@@ -27,8 +27,9 @@ var stepOrder = []string{
 var (
 	reConnectingLine = regexp.MustCompile(`(?i)(Host[12]:\s*connecting|Connecting to host|Using Mail::IMAPClient|Host[12]:\s*SSL default mode|Host[12]\s+connected)`)
 	reScanningLine   = regexp.MustCompile(`(?i)(Host[12]:\s*found\s+\d+\s+folders|Host[12]\s+Nb\s+messages:|Host[12]\s+Nb\s+folders:|Calculating|Checking folders|Listing folders)`)
-	reFoldersFound   = regexp.MustCompile(`Host1:\s*found\s+(\d+)\s+folders`)
-	reTotalMsgs      = regexp.MustCompile(`Host1\s+Nb\s+messages:\s+(\d+)\s+messages`)
+	reFoldersFound      = regexp.MustCompile(`Host1:\s*found\s+(\d+)\s+folders`)
+	reHost1FolderSizing = regexp.MustCompile(`^Host1\s+folder\s+(\d+)/(\d+)\s+\[(.+?)\]`)
+	reTotalMsgs         = regexp.MustCompile(`Host1\s+Nb\s+messages:\s+(\d+)\s+messages`)
 	reFolderLine     = regexp.MustCompile(`^Folder\s+(\d+)/(\d+)\s+\[(.+?)\]`)
 	reMsgsLeft       = regexp.MustCompile(`(\d+)/(\d+)\s+msgs left`)
 	reSpeed          = regexp.MustCompile(`([\d.]+)\s+msgs/s`)
@@ -288,6 +289,16 @@ func (p *ProgressParser) ParseOutputLine(line string) bool {
 			p.progress.FoldersTotal = n
 		}
 		p.setPhase(model.TaskPhaseScanning, "scanning", "", now)
+		return true
+	}
+
+	if m := reHost1FolderSizing.FindStringSubmatch(trimmed); m != nil {
+		done, _ := strconv.Atoi(m[1])
+		total, _ := strconv.Atoi(m[2])
+		p.progress.FoldersDone = done
+		p.progress.FoldersTotal = total
+		p.progress.CurrentFolder = m[3]
+		p.setPhase(model.TaskPhaseScanning, "scanning", m[3], now)
 		return true
 	}
 

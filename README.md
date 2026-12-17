@@ -85,9 +85,17 @@ cp deploy/davmail/davmail.properties.example deploy/davmail/davmail.properties
 docker compose -f deploy/docker/docker-compose.yml --profile ews up -d --build
 ```
 
-## Exchange EWS Migration (via DavMail)
+## Exchange EWS Migration (Native & DavMail)
 
-Hosted Exchange environments often disable IMAP4 while keeping Exchange Web Services (EWS) enabled. You can bridge EWS to local IMAP with [DavMail](https://davmail.sourceforge.net/) in headless server mode and run migrations through `monomail-sync` without requesting IMAP access from the source provider.
+Hosted Exchange environments often disable IMAP4 while keeping Exchange Web Services (EWS) enabled.
+
+### Native Parallel EWS Engine (Recommended)
+
+Select **Exchange (EWS)** (`tls_mode=ews`, port `443`) as the source server in `/domains` and enter your Exchange hostname (e.g. `mail.example.com` or `https://mail.example.com/ews/exchange.asmx`). `monomail-sync` fetches Exchange folders via paginated `FindItem`, downloads MIME payloads in byte-capped `GetItem` batches across 6 parallel workers per mailbox, deduplicates by `Message-ID` on the target IMAP server, and streams live progress over SSE with no Java/DavMail dependency.
+
+### Legacy DavMail Bridge (Optional)
+
+If you prefer bridging EWS to local IMAP with [DavMail](https://davmail.sourceforge.net/) in headless server mode:
 
 1. Run DavMail bound strictly to loopback (`127.0.0.1:1143`) using either `docker compose --profile ews` above or systemd:
 
@@ -111,7 +119,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now davmail
 
 ### Domain-First Workflow (`/domains`)
 - Define source and destination IMAP server profiles per domain (host, port, TLS/STARTTLS/Plain mode, optional self-signed certificate override, default account suffix)
-- Provider presets (Custom, Gmail, Google Workspace, Outlook, Exchange (DavMail EWS), Yahoo, Yandex, Zoho Mail, iCloud, GMX, ProtonMail)
+- Provider presets (Custom, Gmail, Google Workspace, Outlook, Exchange (EWS), Exchange (DavMail EWS), Yahoo, Yandex, Zoho Mail, iCloud, GMX, ProtonMail)
 - One-click source and destination server reachability test
 - Active Domain Banner visible on every page showing the active domain, transfer direction, and TLS mode
 

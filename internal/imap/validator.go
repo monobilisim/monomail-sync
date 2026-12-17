@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"imap-sync/internal/ews"
 	"imap-sync/internal/model"
 
 	goimap "github.com/emersion/go-imap"
@@ -105,6 +106,13 @@ func ValidateServerAddress(raw string, defaultPort int) (string, int, error) {
 
 	host := trimmed
 	port := defaultPort
+
+	if strings.HasPrefix(strings.ToLower(trimmed), "https://") {
+		if _, err := ews.BuildEndpointURL(trimmed, defaultPort); err != nil {
+			return "", 0, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		return trimmed, defaultPort, nil
+	}
 
 	if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 		host = strings.TrimSuffix(strings.TrimPrefix(trimmed, "["), "]")
@@ -313,6 +321,45 @@ func (v *DefaultValidator) TestReachability(ctx context.Context, host string, po
 		}
 	}
 
+	if mode == model.TLSModeEWS {
+		cli, cErr := ews.NewClient(ews.Config{
+			Server:        resolvedHost,
+			Port:          resolvedPort,
+			SkipTLSVerify: skipTLSVerify,
+			Timeout:       v.validationTimeout(),
+			RootCAs:       v.RootCAs,
+		})
+		if cErr != nil {
+			return ReachabilityResult{
+				Reachable: false,
+				Host:      resolvedHost,
+				Port:      resolvedPort,
+				TLSMode:   string(mode),
+				LatencyMs: time.Since(start).Milliseconds(),
+				Error:     cErr.Error(),
+			}
+		}
+		defer cli.Close()
+		lat, rErr := cli.CheckReachability(ctx)
+		if rErr != nil {
+			return ReachabilityResult{
+				Reachable: false,
+				Host:      resolvedHost,
+				Port:      resolvedPort,
+				TLSMode:   string(mode),
+				LatencyMs: lat.Milliseconds(),
+				Error:     mapEWSErr(rErr).Error(),
+			}
+		}
+		return ReachabilityResult{
+			Reachable: true,
+			Host:      resolvedHost,
+			Port:      resolvedPort,
+			TLSMode:   string(mode),
+			LatencyMs: lat.Milliseconds(),
+		}
+	}
+
 	c, cleanup, err := v.connect(ctx, resolvedHost, resolvedPort, mode, skipTLSVerify, v.validationTimeout())
 	if err != nil {
 		return ReachabilityResult{
@@ -345,6 +392,26 @@ func (v *DefaultValidator) ValidateCredentials(ctx context.Context, ep Endpoint)
 		return err
 	}
 
+	if mode == model.TLSModeEWS {
+		cli, cErr := ews.NewClient(ews.Config{
+			Server:        host,
+			Port:          port,
+			SkipTLSVerify: ep.SkipTLSVerify,
+			Username:      ep.Account,
+			Password:      ep.Password,
+			Timeout:       v.validationTimeout(),
+			RootCAs:       v.RootCAs,
+		})
+		if cErr != nil {
+			return mapEWSErr(cErr)
+		}
+		defer cli.Close()
+		if err := cli.ValidateCredentials(ctx); err != nil {
+			return mapEWSErr(err)
+		}
+		return nil
+	}
+
 	c, cleanup, err := v.connect(ctx, host, port, mode, ep.SkipTLSVerify, v.validationTimeout())
 	if err != nil {
 		return err
@@ -364,6 +431,41 @@ func (v *DefaultValidator) GetMailboxStats(ctx context.Context, ep Endpoint) (*m
 	host, port, mode, err := resolveHostPortMode(ep.Server, ep.Port, ep.TLSMode)
 	if err != nil {
 		return nil, err
+	}
+
+	if mode == model.TLSModeEWS {
+		cli, cErr := ews.NewClient(ews.Config{
+			Server:        host,
+			Port:          port,
+			SkipTLSVerify: ep.SkipTLSVerify,
+			Username:      ep.Account,
+			Password:      ep.Password,
+			Timeout:       v.statsTimeout(),
+			RootCAs:       v.RootCAs,
+		})
+		if cErr != nil {
+			return nil, mapEWSErr(cErr)
+		}
+		defer cli.Close()
+		folders, fErr := cli.ListMailFolders(ctx)
+		if fErr != nil {
+			return nil, mapEWSErr(fErr)
+		}
+		stats := &model.MailboxStats{
+			Mailboxes: make([]model.FolderStat, 0, len(folders)),
+		}
+		for _, f := range folders {
+			cnt := uint32(0)
+			if f.TotalCount > 0 {
+				cnt = uint32(f.TotalCount)
+			}
+			stats.Mailboxes = append(stats.Mailboxes, model.FolderStat{
+				Name:     f.IMAPPath,
+				Messages: cnt,
+			})
+			stats.TotalMessages += cnt
+		}
+		return stats, nil
 	}
 
 	c, cleanup, err := v.connect(ctx, host, port, mode, ep.SkipTLSVerify, v.statsTimeout())
@@ -544,4 +646,20 @@ func (v *DefaultValidator) CompareFolders(ctx context.Context, source, dest Endp
 
 func roundMB(bytes uint64) float64 {
 	return math.Round(float64(bytes)/(1024*1024)*100) / 100
+}
+
+func mapEWSErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, ews.ErrAuthFailed):
+		return fmt.Errorf("%w: %v", ErrAuthFailed, err)
+	case errors.Is(err, ews.ErrTLSFailed):
+		return fmt.Errorf("%w: %v", ErrTLSFailed, err)
+	case errors.Is(err, ews.ErrInvalidInput):
+		return fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	default:
+		return fmt.Errorf("%w: %v", ErrConnectionFailed, err)
+	}
 }

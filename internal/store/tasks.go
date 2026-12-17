@@ -646,6 +646,7 @@ func (s *Store) RetryTask(ctx context.Context, id int64) (*model.Task, error) {
 			status = ?, phase = ?, progress_percent = 0,
 			current_folder = '', folders_done = 0, folders_total = 0,
 			msgs_done = 0, msgs_total = 0, speed = '', bytes_copied = '', eta_seconds = 0,
+			messages_copied = 0, bytes_transferred = 0,
 			error_category = '', error_detail = '', error_hint = '',
 			steps_json = '[]', started_at = 0, ended_at = 0
 		WHERE id = ? AND status != ?`,

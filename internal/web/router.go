@@ -206,6 +206,8 @@ func templateFuncs() template.FuncMap {
 				key = "common.tls_mode_starttls"
 			case model.TLSModeNone:
 				key = "common.tls_mode_none"
+			case model.TLSModeEWS:
+				key = "common.tls_mode_ews"
 			}
 			if dict != nil {
 				if val, ok := dict[key]; ok {

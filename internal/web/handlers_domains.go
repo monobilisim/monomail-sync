@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"imap-sync/internal/ews"
 	"imap-sync/internal/i18n"
 	"imap-sync/internal/imap"
 	"imap-sync/internal/model"
@@ -271,7 +272,7 @@ func validateDomainPayload(d *model.Domain) error {
 	if d.SourceTLSMode != "" && !d.SourceTLSMode.Valid() {
 		return errors.New("invalid source_tls_mode")
 	}
-	if d.DestTLSMode != "" && !d.DestTLSMode.Valid() {
+	if d.DestTLSMode != "" && (!d.DestTLSMode.Valid() || d.DestTLSMode == model.TLSModeEWS) {
 		return errors.New("invalid dest_tls_mode")
 	}
 	srcSrv := strings.TrimSpace(d.SourceServer)
@@ -282,7 +283,11 @@ func validateDomainPayload(d *model.Domain) error {
 	if d.SourcePort > 0 {
 		srcDefPort = d.SourcePort
 	}
-	if _, _, err := imap.ValidateServerAddress(srcSrv, srcDefPort); err != nil {
+	if d.SourceTLSMode == model.TLSModeEWS {
+		if _, err := ews.BuildEndpointURL(srcSrv, srcDefPort); err != nil {
+			return err
+		}
+	} else if _, _, err := imap.ValidateServerAddress(srcSrv, srcDefPort); err != nil {
 		return err
 	}
 

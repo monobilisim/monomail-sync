@@ -156,6 +156,7 @@
   function tlsLabel(mode) {
     if (mode === "starttls") return t("common.tls_mode_starttls");
     if (mode === "none") return t("common.tls_mode_none");
+    if (mode === "ews") return t("common.tls_mode_ews");
     return t("common.tls_mode_tls");
   }
 

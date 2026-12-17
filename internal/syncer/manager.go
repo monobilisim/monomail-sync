@@ -19,7 +19,7 @@ const (
 	DefaultMaxWorkers  = 3
 	subscriberBufSize  = 64
 	dbProgressInterval = 500 * time.Millisecond
-	sseProgressMinGap  = 200 * time.Millisecond
+	sseProgressMinGap  = 500 * time.Millisecond
 )
 
 var ErrManagerClosed = errors.New("sync manager is shutting down")
@@ -557,11 +557,13 @@ func (m *Manager) executeTask(taskCtx context.Context, task *model.Task, logBase
 	m.emitStatsUpdate(context.Background(), task.DomainID)
 
 	var (
-		progMu    sync.Mutex
-		lastDBAt  time.Time
-		lastSSEAt time.Time
-		lastPhase = task.Phase
-		lastPct   = -1
+		progMu          sync.Mutex
+		lastDBAt        time.Time
+		lastSSEAt       time.Time
+		lastPhase       = task.Phase
+		lastPct         = -1
+		lastFolder      = ""
+		lastFoldersDone = -1
 	)
 
 	onProgress := func(p model.TaskProgress) {
@@ -576,8 +578,9 @@ func (m *Manager) executeTask(taskCtx context.Context, task *model.Task, logBase
 		progMu.Lock()
 		phaseChanged := p.Phase != lastPhase
 		pctChanged := p.Percent != lastPct
-		shouldPersist := phaseChanged || now.Sub(lastDBAt) >= dbProgressInterval
-		shouldEmit := phaseChanged || (pctChanged && now.Sub(lastSSEAt) >= sseProgressMinGap)
+		folderChanged := p.CurrentFolder != lastFolder || p.FoldersDone != lastFoldersDone
+		shouldPersist := phaseChanged || folderChanged || now.Sub(lastDBAt) >= dbProgressInterval
+		shouldEmit := phaseChanged || folderChanged || pctChanged || now.Sub(lastSSEAt) >= sseProgressMinGap
 		if shouldPersist {
 			lastDBAt = now
 		}
@@ -586,6 +589,8 @@ func (m *Manager) executeTask(taskCtx context.Context, task *model.Task, logBase
 		}
 		lastPhase = p.Phase
 		lastPct = p.Percent
+		lastFolder = p.CurrentFolder
+		lastFoldersDone = p.FoldersDone
 		progMu.Unlock()
 
 		if shouldPersist && taskCtx.Err() == nil {

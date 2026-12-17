@@ -23,5 +23,5 @@ RUN set -eu \
 USER davmail
 WORKDIR /opt/davmail
 
-ENTRYPOINT ["java", "-Xmx512m", "-Djava.awt.headless=true", "-cp", "/opt/davmail/davmail.jar:/opt/davmail/lib/*", "davmail.DavGateway"]
+ENTRYPOINT ["java", "-Xmx1024m", "-Djava.awt.headless=true", "-cp", "/opt/davmail/davmail.jar:/opt/davmail/lib/*", "davmail.DavGateway"]
 CMD ["/etc/davmail/davmail.properties"]

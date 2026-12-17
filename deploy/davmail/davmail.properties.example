@@ -11,7 +11,8 @@ davmail.ldapPort=
 davmail.enableKeepalive=true
 # Keep false during migration so source messages are never auto-expunged.
 davmail.imapAutoExpunge=false
-davmail.imapAlwaysApproxMsgSize=false
+# Keep true to avoid downloading full MIME bodies from EWS during RFC822.SIZE scans.
+davmail.imapAlwaysApproxMsgSize=true
 davmail.logFilePath=/var/log/davmail/davmail.log
 davmail.logFileSize=10MB
 log4j.rootLogger=WARN

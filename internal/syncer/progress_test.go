@@ -74,6 +74,17 @@ func TestProgressParserPhasesAndPercentClamping(t *testing.T) {
 	}
 }
 
+func TestProgressParserFolderSizingLine(t *testing.T) {
+	p := NewProgressParser(9, "tr")
+	if !p.ParseOutputLine("Host1 folder   16/53 [INBOX/Test] Size:  23494899 Messages: 80 Biggest: 2727386") {
+		t.Fatal("expected sizing line to report progress change")
+	}
+	snap := p.Progress()
+	if snap.Phase != model.TaskPhaseScanning || snap.FoldersDone != 16 || snap.FoldersTotal != 53 || snap.CurrentFolder != "INBOX/Test" {
+		t.Fatalf("unexpected sizing snapshot: %+v", snap)
+	}
+}
+
 func TestProgressParserFailedAndCancelledSteps(t *testing.T) {
 	p := NewProgressParser(7, "tr")
 	p.ParseOutputLine("Host1: found 3 folders.")
@@ -206,6 +217,7 @@ func TestBuildImapsyncArgsAndValidation(t *testing.T) {
 		{"--user2", "ali@new.com"},
 		{"--passfile2", "/tmp/t/pass2"},
 		{"--tls2", "--port2", "143", "--sslargs2", "SSL_verify_mode=0"},
+		{"--addheader", "--automap", "--nofoldersizesatend", "--noexpungeaftereach"},
 		{"--pidfile", ""},
 		{"--tmpdir", "/tmp/t"},
 		{"--logdir", "LOG_imapsync"},

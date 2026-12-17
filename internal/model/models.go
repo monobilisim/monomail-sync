@@ -6,17 +6,22 @@ const (
 	TLSModeTLS      TLSMode = "tls"
 	TLSModeStartTLS TLSMode = "starttls"
 	TLSModeNone     TLSMode = "none"
+	TLSModeEWS      TLSMode = "ews"
 )
 
 func (m TLSMode) Valid() bool {
-	return m == TLSModeTLS || m == TLSModeStartTLS || m == TLSModeNone
+	return m == TLSModeTLS || m == TLSModeStartTLS || m == TLSModeNone || m == TLSModeEWS
 }
 
 func DefaultPortForTLSMode(m TLSMode) int {
-	if m == TLSModeTLS {
+	switch m {
+	case TLSModeTLS:
 		return 993
+	case TLSModeEWS:
+		return 443
+	default:
+		return 143
 	}
-	return 143
 }
 
 type Domain struct {
@@ -303,6 +308,7 @@ var Providers = []ProviderPreset{
 	{Name: "Gmail", Host: "imap.gmail.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
 	{Name: "Google Workspace", Host: "imap.gmail.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
 	{Name: "Outlook", Host: "outlook.office365.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
+	{Name: "Exchange (EWS)", Host: "", Port: 443, UseTLS: true, TLSMode: TLSModeEWS},
 	{Name: "Exchange (DavMail EWS)", Host: "127.0.0.1", Port: 1143, UseTLS: false, TLSMode: TLSModeNone},
 	{Name: "Yahoo", Host: "imap.mail.yahoo.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
 	{Name: "Yandex", Host: "imap.yandex.com", Port: 993, UseTLS: true, TLSMode: TLSModeTLS},
