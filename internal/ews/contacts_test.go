@@ -173,6 +173,55 @@ func TestListContactFoldersFilteringAndSuggested(t *testing.T) {
                 <t:FolderClass>IPF.Contact</t:FolderClass>
               </t:ContactsFolder>
               <t:ContactsFolder>
+                <t:FolderId Id="contacts-guid-1"/>
+                <t:ParentFolderId Id="msg-root"/>
+                <t:DisplayName>{06967759-274D-40B2-A3EB-D7F9E73727D7}</t:DisplayName>
+                <t:TotalCount>1</t:TotalCount>
+                <t:FolderClass>IPF.Contact</t:FolderClass>
+              </t:ContactsFolder>
+              <t:ContactsFolder>
+                <t:FolderId Id="contacts-guid-2"/>
+                <t:ParentFolderId Id="msg-root"/>
+                <t:DisplayName>{A9E2BC46-B3A0-4243-B315-60D991004455}</t:DisplayName>
+                <t:TotalCount>1</t:TotalCount>
+                <t:FolderClass>IPF.Contact</t:FolderClass>
+              </t:ContactsFolder>
+              <t:ContactsFolder>
+                <t:FolderId Id="contacts-sirketler"/>
+                <t:ParentFolderId Id="msg-root"/>
+                <t:DisplayName>Şirketler</t:DisplayName>
+                <t:TotalCount>3</t:TotalCount>
+                <t:FolderClass>IPF.Contact</t:FolderClass>
+              </t:ContactsFolder>
+              <t:ContactsFolder>
+                <t:FolderId Id="contacts-alici-onbellegi"/>
+                <t:ParentFolderId Id="msg-root"/>
+                <t:DisplayName>Alıcı Önbelleği</t:DisplayName>
+                <t:TotalCount>15</t:TotalCount>
+                <t:FolderClass>IPF.Contact</t:FolderClass>
+              </t:ContactsFolder>
+              <t:ContactsFolder>
+                <t:FolderId Id="contacts-hizli"/>
+                <t:ParentFolderId Id="msg-root"/>
+                <t:DisplayName>Hızlı Kişiler</t:DisplayName>
+                <t:TotalCount>2</t:TotalCount>
+                <t:FolderClass>IPF.Contact</t:FolderClass>
+              </t:ContactsFolder>
+              <t:ContactsFolder>
+                <t:FolderId Id="contacts-kurulus"/>
+                <t:ParentFolderId Id="msg-root"/>
+                <t:DisplayName>Kuruluş Kişileri</t:DisplayName>
+                <t:TotalCount>4</t:TotalCount>
+                <t:FolderClass>IPF.Contact</t:FolderClass>
+              </t:ContactsFolder>
+              <t:ContactsFolder>
+                <t:FolderId Id="contacts-dis"/>
+                <t:ParentFolderId Id="msg-root"/>
+                <t:DisplayName>Dış Kişiler</t:DisplayName>
+                <t:TotalCount>1</t:TotalCount>
+                <t:FolderClass>IPF.Contact</t:FolderClass>
+              </t:ContactsFolder>
+              <t:ContactsFolder>
                 <t:FolderId Id="contacts-deleted"/>
                 <t:ParentFolderId Id="deleted-regular-sub"/>
                 <t:DisplayName>Silinen Kişiler</t:DisplayName>

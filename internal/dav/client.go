@@ -407,12 +407,20 @@ func (c *Client) Discover(ctx context.Context) (*DiscoveryResult, error) {
 	}
 
 	isZimbra := sawZimbra
-	if !isZimbra && !usedWellKnown && principalURL != "" && calHomeURL != "" {
+	if !isZimbra && !usedWellKnown && principalURL != "" && calHomeURL != "" && strings.HasPrefix(c.parsedBase.Path, "/dav/") {
 		if pu, pErr := url.Parse(principalURL); pErr == nil {
-			if strings.HasPrefix(c.parsedBase.Path, "/dav/") &&
-				strings.HasPrefix(pu.Path, "/dav/") &&
+			calPath := ""
+			if cu, cErr := url.Parse(calHomeURL); cErr == nil {
+				calPath = cu.Path
+			}
+			zimbra10 := strings.HasPrefix(pu.Path, "/principals/users/") &&
+				abHomeURL != "" &&
+				strings.HasPrefix(calPath, "/dav/") &&
+				sameURLPath(calHomeURL, abHomeURL)
+			zimbraLegacy := strings.HasPrefix(pu.Path, "/dav/") &&
 				!strings.Contains(strings.ToLower(pu.Path), "/principals/") &&
-				sameURLPath(principalURL, calHomeURL) {
+				sameURLPath(principalURL, calHomeURL)
+			if zimbra10 || zimbraLegacy {
 				isZimbra = true
 			}
 		}

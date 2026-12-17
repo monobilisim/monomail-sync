@@ -327,6 +327,24 @@ func runEWSCalendarStage(
 		label := formatStageFolderLabel(sess.lang, "calendar", folderName)
 		sess.updateProgress("sync_calendar", label, foldersDoneBase+idx)
 
+		srcItems, err := ewsCli.ListCalendarItems(ctx, folder.ID)
+		if err != nil {
+			if ctx.Err() != nil {
+				out.cancelled = true
+				out.copied = int(copiedAtomic.Load())
+				return out
+			}
+			sess.logf("WARN: EWS ListCalendarItems [%s] failed: %v", folderName, err)
+			if tracker.record(err, fmt.Sprintf("EWS ListCalendarItems [%s]: %v", folderName, err), 1) {
+				return tracker.toOutcome(out, int(copiedAtomic.Load()))
+			}
+			continue
+		}
+		if len(srcItems) == 0 {
+			sess.logf("Calendar [%s]: 0 events, skipping", folderName)
+			continue
+		}
+
 		col, err := davCli.EnsureCalendar(ctx, calHomeURL, folderName, folder.IsDefault)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -350,20 +368,6 @@ func runEWSCalendarStage(
 			}
 			sess.logf("WARN: CalDAV ListCalendarUIDs [%s] failed: %v", folderName, err)
 			if tracker.record(err, fmt.Sprintf("CalDAV ListCalendarUIDs [%s]: %v", folderName, err), 1) {
-				return tracker.toOutcome(out, int(copiedAtomic.Load()))
-			}
-			continue
-		}
-
-		srcItems, err := ewsCli.ListCalendarItems(ctx, folder.ID)
-		if err != nil {
-			if ctx.Err() != nil {
-				out.cancelled = true
-				out.copied = int(copiedAtomic.Load())
-				return out
-			}
-			sess.logf("WARN: EWS ListCalendarItems [%s] failed: %v", folderName, err)
-			if tracker.record(err, fmt.Sprintf("EWS ListCalendarItems [%s]: %v", folderName, err), 1) {
 				return tracker.toOutcome(out, int(copiedAtomic.Load()))
 			}
 			continue
@@ -558,6 +562,24 @@ func runEWSContactsStage(
 		label := formatStageFolderLabel(sess.lang, "contacts", folderName)
 		sess.updateProgress("sync_contacts", label, foldersDoneBase+idx)
 
+		srcItems, err := ewsCli.ListContactItems(ctx, folder.ID)
+		if err != nil {
+			if ctx.Err() != nil {
+				out.cancelled = true
+				out.copied = int(copiedAtomic.Load())
+				return out
+			}
+			sess.logf("WARN: EWS ListContactItems [%s] failed: %v", folderName, err)
+			if tracker.record(err, fmt.Sprintf("EWS ListContactItems [%s]: %v", folderName, err), 1) {
+				return tracker.toOutcome(out, int(copiedAtomic.Load()))
+			}
+			continue
+		}
+		if len(srcItems) == 0 {
+			sess.logf("Contacts [%s]: 0 contacts, skipping", folderName)
+			continue
+		}
+
 		col, err := davCli.EnsureAddressBook(ctx, abHomeURL, folderName, folder.IsDefault, folder.IsSuggested)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -581,20 +603,6 @@ func runEWSContactsStage(
 			}
 			sess.logf("WARN: CardDAV ListContactUIDs [%s] failed: %v", folderName, err)
 			if tracker.record(err, fmt.Sprintf("CardDAV ListContactUIDs [%s]: %v", folderName, err), 1) {
-				return tracker.toOutcome(out, int(copiedAtomic.Load()))
-			}
-			continue
-		}
-
-		srcItems, err := ewsCli.ListContactItems(ctx, folder.ID)
-		if err != nil {
-			if ctx.Err() != nil {
-				out.cancelled = true
-				out.copied = int(copiedAtomic.Load())
-				return out
-			}
-			sess.logf("WARN: EWS ListContactItems [%s] failed: %v", folderName, err)
-			if tracker.record(err, fmt.Sprintf("EWS ListContactItems [%s]: %v", folderName, err), 1) {
 				return tracker.toOutcome(out, int(copiedAtomic.Load()))
 			}
 			continue

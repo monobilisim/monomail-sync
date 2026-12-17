@@ -1478,3 +1478,147 @@ func TestRunEWSContactsPreFilterAndPhotoWarn(t *testing.T) {
 		t.Fatalf("expected 0 GetItem and 0 GetAttachment calls on retry, got items=%d attach=%d", gotItems, gotAttach)
 	}
 }
+
+func TestRunEWSMigrationSkipsEmptyNonDefaultFoldersWithoutMKCOL(t *testing.T) {
+	var (
+		mu           sync.Mutex
+		mkcolMethods []string
+		mkcolPaths   []string
+	)
+
+	ewsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+
+		switch {
+		case strings.Contains(body, "<m:GetFolder>") && strings.Contains(body, `Id="calendar"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:CalendarFolder><t:FolderId Id="cal-root"/></t:CalendarFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="msg-root"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetFolder>") && strings.Contains(body, `Id="contacts"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:ContactsFolder><t:FolderId Id="contacts-root"/></t:ContactsFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="msg-root"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetFolder>"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="msg-root"/></t:Folder></m:Folders></m:GetFolderResponseMessage></m:ResponseMessages>
+</m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindFolder"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindFolderResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="4" IncludesLastItemInRange="true"><t:Folders>
+    <t:CalendarFolder><t:FolderId Id="cal-root"/><t:ParentFolderId Id="msg-root"/><t:DisplayName>Takvim</t:DisplayName><t:TotalCount>0</t:TotalCount><t:FolderClass>IPF.Appointment</t:FolderClass></t:CalendarFolder>
+    <t:CalendarFolder><t:FolderId Id="cal-empty-sub"/><t:ParentFolderId Id="cal-root"/><t:DisplayName>Boş Takvim</t:DisplayName><t:TotalCount>0</t:TotalCount><t:FolderClass>IPF.Appointment</t:FolderClass></t:CalendarFolder>
+    <t:ContactsFolder><t:FolderId Id="contacts-root"/><t:ParentFolderId Id="msg-root"/><t:DisplayName>Kişiler</t:DisplayName><t:TotalCount>0</t:TotalCount><t:FolderClass>IPF.Contact</t:FolderClass></t:ContactsFolder>
+    <t:ContactsFolder><t:FolderId Id="contacts-empty-sub"/><t:ParentFolderId Id="contacts-root"/><t:DisplayName>Boş Kişiler</t:DisplayName><t:TotalCount>0</t:TotalCount><t:FolderClass>IPF.Contact</t:FolderClass></t:ContactsFolder>
+  </t:Folders></m:RootFolder>
+</m:FindFolderResponseMessage></m:ResponseMessages></m:FindFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindItem"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="0" IncludesLastItemInRange="true"><t:Items/></m:RootFolder>
+</m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer ewsSrv.Close()
+
+	davSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "PROPFIND":
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			w.WriteHeader(http.StatusMultiStatus)
+			switch r.URL.Path {
+			case "/dav/":
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:current-user-principal><D:href>/principals/users/ali%40example.com/</D:href></D:current-user-principal></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
+			case "/principals/users/ali@example.com/":
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav"><D:response><D:href>/principals/users/ali%40example.com/</D:href><D:propstat><D:prop><C:calendar-home-set><D:href>/dav/ali%40example.com/</D:href></C:calendar-home-set><CA:addressbook-home-set><D:href>/dav/ali%40example.com/</D:href></CA:addressbook-home-set></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
+			case "/dav/ali@example.com/":
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav"><D:response><D:href>/dav/ali%40example.com/Calendar/</D:href><D:propstat><D:prop><D:displayname>Calendar</D:displayname><D:resourcetype><D:collection/><C:calendar/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response><D:response><D:href>/dav/ali%40example.com/Contacts/</D:href><D:propstat><D:prop><D:displayname>Contacts</D:displayname><D:resourcetype><D:collection/><CA:addressbook/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "MKCALENDAR", "MKCOL":
+			mu.Lock()
+			mkcolMethods = append(mkcolMethods, r.Method)
+			mkcolPaths = append(mkcolPaths, r.URL.Path)
+			mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer davSrv.Close()
+
+	ewsAddr := strings.TrimPrefix(ewsSrv.URL, "https://")
+	ewsHost, ewsPortStr, _ := net.SplitHostPort(ewsAddr)
+	ewsPort, _ := strconv.Atoi(ewsPortStr)
+	ewsPool := x509.NewCertPool()
+	ewsPool.AddCert(ewsSrv.Certificate())
+	davPool := x509.NewCertPool()
+	davPool.AddCert(davSrv.Certificate())
+
+	logDir := t.TempDir()
+	runner := NewImapsyncRunner(logDir)
+	runner.Language = "tr"
+	runner.EWSRootCAs = ewsPool
+	runner.DAVRootCAs = davPool
+
+	task := model.Task{
+		ID:                  909,
+		SourceAccount:       "ali@example.com",
+		SourcePassword:      "src-pass",
+		SourceServer:        ewsHost,
+		SourcePort:          ewsPort,
+		SourceTLSMode:       model.TLSModeEWS,
+		DestinationAccount:  "ali@example.com",
+		DestinationPassword: "dst-pass",
+		DestDAVURL:          davSrv.URL + "/dav/",
+		SyncMail:            false,
+		SyncCalendar:        true,
+		SyncContacts:        true,
+	}
+
+	res := runner.Run(context.Background(), task, "task_909.log", nil)
+	if res.Status != model.TaskStatusDone {
+		t.Fatalf("expected Done, got status=%s err=%q", res.Status, res.ErrorDetail)
+	}
+
+	mu.Lock()
+	gotMethods := append([]string(nil), mkcolMethods...)
+	gotPaths := append([]string(nil), mkcolPaths...)
+	mu.Unlock()
+	if len(gotMethods) != 0 {
+		t.Fatalf("expected no MKCALENDAR/MKCOL for empty folders, got methods=%v paths=%v", gotMethods, gotPaths)
+	}
+
+	logBytes, err := os.ReadFile(filepath.Join(logDir, "task_909.log"))
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	logStr := string(logBytes)
+	if !strings.Contains(logStr, "Calendar [Boş Takvim]: 0 events, skipping") {
+		t.Fatalf("expected empty calendar skip log, got:\n%s", logStr)
+	}
+	if !strings.Contains(logStr, "Contacts [Boş Kişiler]: 0 contacts, skipping") {
+		t.Fatalf("expected empty contacts skip log, got:\n%s", logStr)
+	}
+}

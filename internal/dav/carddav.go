@@ -193,7 +193,10 @@ func (c *Client) ListContactUIDs(ctx context.Context, colHref string) (map[strin
     <D:getetag/>
     <C:address-data/>
   </D:prop>
-  <C:filter/>
+  <C:filter test="anyof">
+    <C:prop-filter name="UID"/>
+    <C:prop-filter name="FN"/>
+  </C:filter>
 </C:addressbook-query>`)
 
 	resp, raw, err := c.report(ctx, resolvedCol, "1", reportBody)

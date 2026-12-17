@@ -322,6 +322,63 @@ func TestDiscoverPrincipalAndWellKnownFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("zimbra 10 principals users path and shared dav home without headers sets IsZimbra true", func(t *testing.T) {
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != "PROPFIND" {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+			switch r.URL.Path {
+			case "/dav/":
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:current-user-principal><D:href>/principals/users/user%40ex.com/</D:href></D:current-user-principal>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+			case "/principals/users/user@ex.com/":
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/principals/users/user%40ex.com/</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:calendar-home-set><D:href>/dav/user%40ex.com/</D:href></C:calendar-home-set>
+        <CA:addressbook-home-set><D:href>/dav/user%40ex.com/</D:href></CA:addressbook-home-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c := newTLSClientForTest(t, srv, "", "127.0.0.1:993", "user@ex.com", "secret")
+		res, err := c.Discover(context.Background())
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if !res.IsZimbra {
+			t.Fatalf("expected IsZimbra=true for Zimbra 10 /principals/users/ + /dav/<user>/ layout without headers")
+		}
+		wantHome := "https://127.0.0.1/dav/user%40ex.com/"
+		if res.CalendarHomeURL != wantHome || res.AddressBookHomeURL != wantHome {
+			t.Fatalf("unexpected home URLs: cal=%q ab=%q", res.CalendarHomeURL, res.AddressBookHomeURL)
+		}
+	})
+
 	t.Run("well-known same-host https redirect succeeds", func(t *testing.T) {
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
@@ -893,7 +950,17 @@ func TestDefaultCollectionsAndContactReportAndCollision(t *testing.T) {
 
 	t.Run("REPORT extracts folded vCard UID", func(t *testing.T) {
 		uid := "vcard-uid-folded-99999"
+		var sawPropFilterUID bool
+		var sawEmptyFilter bool
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqBody, _ := io.ReadAll(r.Body)
+			bodyStr := string(reqBody)
+			if strings.Contains(bodyStr, `<C:prop-filter name="UID"/>`) {
+				sawPropFilterUID = true
+			}
+			if strings.Contains(bodyStr, `<C:filter/>`) {
+				sawEmptyFilter = true
+			}
 			w.WriteHeader(http.StatusMultiStatus)
 			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">
@@ -915,8 +982,66 @@ func TestDefaultCollectionsAndContactReportAndCollision(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ListContactUIDs failed: %v", err)
 		}
+		if !sawPropFilterUID || sawEmptyFilter {
+			t.Fatalf("expected non-empty UID prop-filter in addressbook-query (propFilterUID=%v emptyFilter=%v)", sawPropFilterUID, sawEmptyFilter)
+		}
 		if _, ok := uids[uid]; !ok {
 			t.Fatalf("expected %q in uids map: %+v", uid, uids)
+		}
+	})
+
+	t.Run("REPORT 500 falls back to PROPFIND", func(t *testing.T) {
+		calHash := ResourceHash("cal-uid-500")
+		abHash := ResourceHash("ab-uid-500")
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case "REPORT":
+				w.WriteHeader(http.StatusInternalServerError)
+			case "PROPFIND":
+				w.WriteHeader(http.StatusMultiStatus)
+				if strings.Contains(r.URL.Path, "/cal/") {
+					_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/u/cal/</D:href>
+    <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/u/cal/`+calHash+`.ics</D:href>
+    <D:propstat><D:prop><D:getetag>"1"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>`)
+					return
+				}
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/u/contacts/</D:href>
+    <D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/u/contacts/`+abHash+`.vcf</D:href>
+    <D:propstat><D:prop><D:getetag>"1"</D:getetag></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>`)
+			}
+		}))
+		defer srv.Close()
+
+		c := newTLSClientForTest(t, srv, srv.URL+"/dav/", "", "u", "p")
+		calUIDs, err := c.ListCalendarUIDs(context.Background(), srv.URL+"/dav/u/cal/")
+		if err != nil {
+			t.Fatalf("ListCalendarUIDs 500 fallback failed: %v", err)
+		}
+		if _, ok := calUIDs[calHash]; !ok {
+			t.Fatalf("expected calHash %q in map: %+v", calHash, calUIDs)
+		}
+		abUIDs, err := c.ListContactUIDs(context.Background(), srv.URL+"/dav/u/contacts/")
+		if err != nil {
+			t.Fatalf("ListContactUIDs 500 fallback failed: %v", err)
+		}
+		if _, ok := abUIDs[abHash]; !ok {
+			t.Fatalf("expected abHash %q in map: %+v", abHash, abUIDs)
 		}
 	})
 }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -322,12 +323,36 @@ func isSuggestedContactFolder(displayName, upperFolderClass string) bool {
 	return strings.EqualFold(normalized, "önerilen kişiler")
 }
 
+func isBracedGUID(s string) bool {
+	if len(s) != 38 || s[0] != '{' || s[37] != '}' {
+		return false
+	}
+	for i := 1; i < 37; i++ {
+		switch i {
+		case 9, 14, 19, 24:
+			if s[i] != '-' {
+				return false
+			}
+		default:
+			ch := s[i]
+			if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func isExcludedContactFolder(folderClass, displayName string) bool {
 	upperFC := strings.ToUpper(strings.TrimSpace(folderClass))
 	if upperFC == "IPF.CONTACT.RECIPIENTCACHE" || strings.HasPrefix(upperFC, "IPF.CONTACT.RECIPIENTCACHE.") {
 		return true
 	}
-	switch strings.ToLower(strings.TrimSpace(displayName)) {
+	trimmed := strings.TrimSpace(displayName)
+	if isBracedGUID(trimmed) {
+		return true
+	}
+	switch strings.ToLower(trimmed) {
 	case "recipient cache",
 		"gal contacts",
 		"organizational contacts",
@@ -335,6 +360,14 @@ func isExcludedContactFolder(folderClass, displayName string) bool {
 		"peoplecentricconversation buddies",
 		"quick contacts",
 		"companies":
+		return true
+	}
+	switch strings.ToLowerSpecial(unicode.TurkishCase, trimmed) {
+	case "şirketler",
+		"alıcı önbelleği",
+		"hızlı kişiler",
+		"kuruluş kişileri",
+		"dış kişiler":
 		return true
 	default:
 		return false

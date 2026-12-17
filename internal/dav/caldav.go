@@ -256,6 +256,7 @@ func isReportFallbackStatus(code int) bool {
 	return code == http.StatusForbidden ||
 		code == http.StatusMethodNotAllowed ||
 		code == http.StatusRequestEntityTooLarge ||
+		code == http.StatusInternalServerError ||
 		code == http.StatusNotImplemented ||
 		code == http.StatusInsufficientStorage
 }
