@@ -256,6 +256,7 @@ func TestRunEWSToIMAPSyncAndDedup(t *testing.T) {
 		DestinationServer:   "127.0.0.1",
 		DestinationPort:     dstPort,
 		DestTLSMode:         model.TLSModeNone,
+		SyncMail:            true,
 	}
 
 	res := runner.Run(context.Background(), task, "task_42.log", func(p model.TaskProgress) {

@@ -25,40 +25,63 @@ var stepOrder = []string{
 }
 
 var (
-	reConnectingLine = regexp.MustCompile(`(?i)(Host[12]:\s*connecting|Connecting to host|Using Mail::IMAPClient|Host[12]:\s*SSL default mode|Host[12]\s+connected)`)
-	reScanningLine   = regexp.MustCompile(`(?i)(Host[12]:\s*found\s+\d+\s+folders|Host[12]\s+Nb\s+messages:|Host[12]\s+Nb\s+folders:|Calculating|Checking folders|Listing folders)`)
+	reConnectingLine    = regexp.MustCompile(`(?i)(Host[12]:\s*connecting|Connecting to host|Using Mail::IMAPClient|Host[12]:\s*SSL default mode|Host[12]\s+connected)`)
+	reScanningLine      = regexp.MustCompile(`(?i)(Host[12]:\s*found\s+\d+\s+folders|Host[12]\s+Nb\s+messages:|Host[12]\s+Nb\s+folders:|Calculating|Checking folders|Listing folders)`)
 	reFoldersFound      = regexp.MustCompile(`Host1:\s*found\s+(\d+)\s+folders`)
 	reHost1FolderSizing = regexp.MustCompile(`^Host1\s+folder\s+(\d+)/(\d+)\s+\[(.+?)\]`)
 	reTotalMsgs         = regexp.MustCompile(`Host1\s+Nb\s+messages:\s+(\d+)\s+messages`)
-	reFolderLine     = regexp.MustCompile(`^Folder\s+(\d+)/(\d+)\s+\[(.+?)\]`)
-	reMsgsLeft       = regexp.MustCompile(`(\d+)/(\d+)\s+msgs left`)
-	reSpeed          = regexp.MustCompile(`([\d.]+)\s+msgs/s`)
-	reCopied         = regexp.MustCompile(`([\d.]+)\s+(B|KiB|MiB|GiB|TiB)\s+copied`)
-	reEtaSecs        = regexp.MustCompile(`\s+(\d+)\s+s\s+\d+/\d+\s+msgs left`)
-	reMsgCopied      = regexp.MustCompile(`^\s*msg\s+\S+\s+copied\s+to`)
-	reVerifyingLine  = regexp.MustCompile(`(?i)(Statistics|Messages transferred\s*:|Total bytes transferred\s*:|The sync is finished|Exiting with return value\s+0\b)`)
-	reStatsMsgs      = regexp.MustCompile(`Messages transferred\s*:\s*(\d+)`)
-	reStatsBytes     = regexp.MustCompile(`Total bytes transferred\s*:\s*(\d+)`)
-	reErrorLine      = regexp.MustCompile(`(?i)(Host[12]\s+failure:|ERR_[A-Z0-9_]+|Error login on|AUTHENTICATIONFAILED|Invalid credentials|Can not go to tls|can not open imap connection|OVERQUOTA|Quota limit|Mailbox is full|could not append|could not fetch|certificate verify failed|SSL connect attempt failed|Connection refused|timed out|no such host|x509:)`)
+	reFolderLine        = regexp.MustCompile(`^Folder\s+(\d+)/(\d+)\s+\[(.+?)\]`)
+	reMsgsLeft          = regexp.MustCompile(`(\d+)/(\d+)\s+msgs left`)
+	reSpeed             = regexp.MustCompile(`([\d.]+)\s+msgs/s`)
+	reCopied            = regexp.MustCompile(`([\d.]+)\s+(B|KiB|MiB|GiB|TiB)\s+copied`)
+	reEtaSecs           = regexp.MustCompile(`\s+(\d+)\s+s\s+\d+/\d+\s+msgs left`)
+	reMsgCopied         = regexp.MustCompile(`^\s*msg\s+\S+\s+copied\s+to`)
+	reVerifyingLine     = regexp.MustCompile(`(?i)(Statistics|Messages transferred\s*:|Total bytes transferred\s*:|The sync is finished|Exiting with return value\s+0\b)`)
+	reStatsMsgs         = regexp.MustCompile(`Messages transferred\s*:\s*(\d+)`)
+	reStatsBytes        = regexp.MustCompile(`Total bytes transferred\s*:\s*(\d+)`)
+	reErrorLine         = regexp.MustCompile(`(?i)(Host[12]\s+failure:|ERR_[A-Z0-9_]+|Error login on|AUTHENTICATIONFAILED|Invalid credentials|Can not go to tls|can not open imap connection|OVERQUOTA|Quota limit|Mailbox is full|could not append|could not fetch|certificate verify failed|SSL connect attempt failed|Connection refused|timed out|no such host|x509:)`)
 )
 
-func NewInitialSteps(lang string) []model.TaskStep {
+func stepLabel(normLang, key string) string {
+	if key == "result" {
+		if normLang == "tr" {
+			return "Sonuç"
+		}
+		return "Result"
+	}
+	lbl := i18n.StepLabel(normLang, key)
+	if lbl != key {
+		return lbl
+	}
+	switch key {
+	case "sync_mail":
+		if normLang == "tr" {
+			return "E-posta Aktarımı"
+		}
+		return "Mail Sync"
+	case "sync_calendar":
+		if normLang == "tr" {
+			return "Takvim Aktarımı"
+		}
+		return "Calendar Sync"
+	case "sync_contacts":
+		if normLang == "tr" {
+			return "Kişiler Aktarımı"
+		}
+		return "Contacts Sync"
+	default:
+		return key
+	}
+}
+
+func buildStepsFromOrder(lang string, order []string) []model.TaskStep {
 	if lang == "" {
 		lang = config.Conf.Language
 	}
 	normLang := i18n.NormalizeLang(lang)
-	resultLabel := "Result"
-	if normLang == "tr" {
-		resultLabel = "Sonuç"
-	}
-
 	now := time.Now().Unix()
-	steps := make([]model.TaskStep, 0, len(stepOrder))
-	for _, key := range stepOrder {
-		label := resultLabel
-		if key != "result" {
-			label = i18n.StepLabel(normLang, key)
-		}
+	steps := make([]model.TaskStep, 0, len(order))
+	for _, key := range order {
 		status := "pending"
 		var ts int64
 		if key == "queued" {
@@ -67,12 +90,32 @@ func NewInitialSteps(lang string) []model.TaskStep {
 		}
 		steps = append(steps, model.TaskStep{
 			Key:       key,
-			Label:     label,
+			Label:     stepLabel(normLang, key),
 			Status:    status,
 			Timestamp: ts,
 		})
 	}
 	return steps
+}
+
+func NewInitialSteps(lang string) []model.TaskStep {
+	return buildStepsFromOrder(lang, stepOrder)
+}
+
+func NewInitialStepsForScope(lang string, syncMail, syncCalendar, syncContacts bool) []model.TaskStep {
+	order := make([]string, 0, 8)
+	order = append(order, "queued", "connecting", "scanning")
+	if syncMail {
+		order = append(order, "sync_mail")
+	}
+	if syncCalendar {
+		order = append(order, "sync_calendar")
+	}
+	if syncContacts {
+		order = append(order, "sync_contacts")
+	}
+	order = append(order, "verifying", "result")
+	return buildStepsFromOrder(lang, order)
 }
 
 func cloneSteps(steps []model.TaskStep) []model.TaskStep {
@@ -96,6 +139,9 @@ func advanceStepsToPhase(steps []model.TaskStep, targetKey, detail string, now i
 
 	for i := range out {
 		if i < targetIdx {
+			if out[i].Status == "failed" {
+				continue
+			}
 			if out[i].Status == "pending" || out[i].Status == "running" {
 				out[i].Status = "completed"
 				if out[i].Timestamp == 0 {
@@ -103,8 +149,42 @@ func advanceStepsToPhase(steps []model.TaskStep, targetKey, detail string, now i
 				}
 			}
 		} else if i == targetIdx {
-			if out[i].Status != "completed" && out[i].Status != "failed" {
-				out[i].Status = "running"
+			if out[i].Status == "completed" || out[i].Status == "failed" {
+				continue
+			}
+			out[i].Status = "running"
+			if out[i].Timestamp == 0 {
+				out[i].Timestamp = now
+			}
+			if detail != "" {
+				out[i].Detail = detail
+			}
+		}
+	}
+	return out
+}
+
+func markStepFailed(steps []model.TaskStep, key, detail string, now int64) []model.TaskStep {
+	out := cloneSteps(steps)
+	for i := range out {
+		if out[i].Key == key {
+			out[i].Status = "failed"
+			out[i].Timestamp = now
+			if detail != "" {
+				out[i].Detail = detail
+			}
+			break
+		}
+	}
+	return out
+}
+
+func markStepCompleted(steps []model.TaskStep, key, detail string, now int64) []model.TaskStep {
+	out := cloneSteps(steps)
+	for i := range out {
+		if out[i].Key == key {
+			if out[i].Status != "failed" {
+				out[i].Status = "completed"
 			}
 			if out[i].Timestamp == 0 {
 				out[i].Timestamp = now
@@ -112,6 +192,7 @@ func advanceStepsToPhase(steps []model.TaskStep, targetKey, detail string, now i
 			if detail != "" {
 				out[i].Detail = detail
 			}
+			break
 		}
 	}
 	return out
@@ -502,6 +583,8 @@ func ClassifyErrorWithLang(output string, err error, lang string) (model.SyncErr
 		"self-signed certificate",
 		"x509:",
 		"tls:",
+		"ews tls failed",
+		"dav tls failed",
 		"handshake failure",
 		"wrong version number",
 	):
@@ -513,6 +596,7 @@ func ClassifyErrorWithLang(output string, err error, lang string) (model.SyncErr
 		"mailbox is full",
 		"not enough disk quota",
 		"exceeded storage",
+		"insufficient storage",
 		"maximum size of appendable message",
 		"maximum message size exceeded",
 		"too many simultaneous connections",
@@ -523,6 +607,9 @@ func ClassifyErrorWithLang(output string, err error, lang string) (model.SyncErr
 	case containsAny(lower,
 		"err_connection_failure",
 		"can not open imap connection",
+		"ews connection failed",
+		"dav connection failed",
+		"ews server busy",
 		"unable to connect",
 		"connection refused",
 		"connection timed out",

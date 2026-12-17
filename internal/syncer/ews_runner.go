@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"imap-sync/internal/dav"
 	"imap-sync/internal/ews"
 	"imap-sync/internal/i18n"
 	"imap-sync/internal/model"
@@ -33,102 +34,222 @@ const (
 	imapHeaderChunkLen = 2000
 )
 
-func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safeLog string, onProgress func(model.TaskProgress)) SyncResult {
+type ewsSyncSession struct {
+	taskID         int64
+	lang           string
+	safeLog        string
+	mailOnly       bool
+	logFile        *os.File
+	logMu          sync.Mutex
+	progMu         sync.Mutex
+	emitMu         sync.Mutex
+	curProg        model.TaskProgress
+	onProgress     func(model.TaskProgress)
+	overallFolders int
+	overallTotal   atomic.Int64
+	overallDone    atomic.Int64
+	overallCopied  atomic.Int64
+	bytesCopied    atomic.Int64
+	msgsCopied     atomic.Int64
+	calCopied      atomic.Int64
+	contactsCopied atomic.Int64
+	copyStartTime  time.Time
+}
+
+func (s *ewsSyncSession) logf(format string, args ...any) {
+	if s.logFile == nil {
+		return
+	}
+	line := fmt.Sprintf("[%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
+	s.logMu.Lock()
+	_, _ = s.logFile.WriteString(line)
+	s.logMu.Unlock()
+}
+
+func (s *ewsSyncSession) emit(p model.TaskProgress) {
+	if s.onProgress == nil {
+		return
+	}
+	p.Steps = cloneSteps(p.Steps)
+	s.emitMu.Lock()
+	s.onProgress(p)
+	s.emitMu.Unlock()
+}
+
+func (s *ewsSyncSession) setPhase(phase model.TaskPhase, stepKey, detail string) {
+	s.progMu.Lock()
+	s.curProg.Phase = phase
+	s.curProg.Steps = advanceStepsToPhase(s.curProg.Steps, stepKey, detail, time.Now().Unix())
+	snap := s.curProg
+	s.progMu.Unlock()
+	s.emit(snap)
+}
+
+func (s *ewsSyncSession) markStepFailed(stepKey, detail string) {
+	s.progMu.Lock()
+	s.curProg.Steps = markStepFailed(s.curProg.Steps, stepKey, detail, time.Now().Unix())
+	snap := s.curProg
+	s.progMu.Unlock()
+	s.emit(snap)
+}
+
+func (s *ewsSyncSession) markStepCompleted(stepKey, detail string) {
+	s.progMu.Lock()
+	s.curProg.Steps = markStepCompleted(s.curProg.Steps, stepKey, detail, time.Now().Unix())
+	snap := s.curProg
+	s.progMu.Unlock()
+	s.emit(snap)
+}
+
+func (s *ewsSyncSession) updateProgress(stepKey, folderName string, foldersDone int) {
+	done := int(s.overallDone.Load())
+	total := int(s.overallTotal.Load())
+	copied := s.overallCopied.Load()
+	totalBytes := s.bytesCopied.Load()
+	foldersTotal := s.overallFolders
+
+	pct := 0
+	if total > 0 {
+		pct = done * 100 / total
+		if pct > 99 {
+			pct = 99
+		}
+	} else if foldersTotal > 0 {
+		pct = foldersDone * 100 / foldersTotal
+		if pct > 99 {
+			pct = 99
+		}
+	}
+
+	elapsed := time.Since(s.copyStartTime).Seconds()
+	speedStr := ""
+	etaSecs := 0
+	if elapsed >= 0.5 && copied > 0 {
+		rate := float64(copied) / elapsed
+		unit := "items/s"
+		if s.mailOnly {
+			unit = "msgs/s"
+		}
+		speedStr = fmt.Sprintf("%.1f %s", rate, unit)
+		remaining := total - done
+		if remaining > 0 && rate > 0.01 {
+			etaSecs = int(float64(remaining) / rate)
+		}
+	}
+
+	s.progMu.Lock()
+	if pct < s.curProg.Percent {
+		pct = s.curProg.Percent
+	}
+	s.curProg.Phase = model.TaskPhaseSyncing
+	s.curProg.Percent = pct
+	s.curProg.CurrentFolder = folderName
+	s.curProg.FoldersDone = foldersDone
+	s.curProg.FoldersTotal = foldersTotal
+	s.curProg.MsgsDone = done
+	s.curProg.MsgsTotal = total
+	s.curProg.Speed = speedStr
+	s.curProg.BytesCopied = formatBytesHuman(totalBytes)
+	s.curProg.EtaSeconds = etaSecs
+	s.curProg.Steps = advanceStepsToPhase(s.curProg.Steps, stepKey, folderName, time.Now().Unix())
+	snap := s.curProg
+	s.progMu.Unlock()
+	s.emit(snap)
+}
+
+func (s *ewsSyncSession) fail(err error, output string) SyncResult {
+	s.logf("ERROR: %v (%s)", err, output)
+	cat := classifyEWSSyncError(err, output, s.lang)
+	_, detail, _ := ClassifyErrorWithLang(output, err, s.lang)
+	return s.failWithCategory(cat, detail)
+}
+
+func (s *ewsSyncSession) failWithCategory(cat model.SyncErrorCategory, detail string) SyncResult {
+	if cat == "" {
+		cat = model.ErrorCategoryUnknown
+	}
+	hint := i18n.ErrorHint(s.lang, string(cat))
+	s.progMu.Lock()
+	if s.curProg.Percent >= 100 {
+		s.curProg.Percent = 99
+	}
+	finalSteps := FinalizeSteps(s.curProg.Steps, model.TaskStatusError, detail, s.lang)
+	s.curProg.Phase = model.TaskPhaseFailed
+	s.curProg.Steps = finalSteps
+	snap := s.curProg
+	s.progMu.Unlock()
+	s.emit(snap)
+	return SyncResult{
+		Status:               model.TaskStatusError,
+		Phase:                model.TaskPhaseFailed,
+		MessagesCopied:       int(s.msgsCopied.Load()),
+		CalendarEventsCopied: int(s.calCopied.Load()),
+		ContactsCopied:       int(s.contactsCopied.Load()),
+		BytesTransferred:     s.bytesCopied.Load(),
+		LogFile:              s.safeLog,
+		ErrorCategory:        cat,
+		ErrorDetail:          detail,
+		ErrorHint:            hint,
+		Steps:                finalSteps,
+	}
+}
+
+func (s *ewsSyncSession) cancelRes() SyncResult {
+	detail := i18n.StepLabel(s.lang, "cancelled")
+	s.logf("CANCELLED: %s", detail)
+	s.progMu.Lock()
+	if s.curProg.Percent >= 100 {
+		s.curProg.Percent = 99
+	}
+	finalSteps := FinalizeSteps(s.curProg.Steps, model.TaskStatusCancelled, detail, s.lang)
+	s.curProg.Phase = model.TaskPhaseCancelled
+	s.curProg.Steps = finalSteps
+	snap := s.curProg
+	s.progMu.Unlock()
+	s.emit(snap)
+	return SyncResult{
+		Status:               model.TaskStatusCancelled,
+		Phase:                model.TaskPhaseCancelled,
+		MessagesCopied:       int(s.msgsCopied.Load()),
+		CalendarEventsCopied: int(s.calCopied.Load()),
+		ContactsCopied:       int(s.contactsCopied.Load()),
+		BytesTransferred:     s.bytesCopied.Load(),
+		LogFile:              s.safeLog,
+		Steps:                finalSteps,
+	}
+}
+
+func (r *ImapsyncRunner) runEWSMigration(ctx context.Context, task model.Task, safeLog string, onProgress func(model.TaskProgress)) SyncResult {
 	lang := r.lang()
 	logPath := filepath.Join(r.logDir(), safeLog)
 	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0640)
-	var logMu sync.Mutex
-	logf := func(format string, args ...any) {
-		if logFile == nil {
-			return
-		}
-		line := fmt.Sprintf("[%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
-		logMu.Lock()
-		_, _ = logFile.WriteString(line)
-		logMu.Unlock()
-	}
 	defer func() {
 		if logFile != nil {
 			_ = logFile.Close()
 		}
 	}()
 
-	steps := NewInitialSteps(lang)
+	steps := NewInitialStepsForScope(lang, task.SyncMail, task.SyncCalendar, task.SyncContacts)
 	steps = advanceStepsToPhase(steps, "connecting", "", time.Now().Unix())
-	var (
-		progMu sync.Mutex
-		emitMu sync.Mutex
-	)
-	curProg := model.TaskProgress{
-		TaskID: task.ID,
-		Phase:  model.TaskPhaseConnecting,
-		Steps:  cloneSteps(steps),
+	sess := &ewsSyncSession{
+		taskID:     task.ID,
+		lang:       lang,
+		safeLog:    safeLog,
+		mailOnly:   task.SyncMail && !task.SyncCalendar && !task.SyncContacts,
+		logFile:    logFile,
+		onProgress: onProgress,
+		curProg: model.TaskProgress{
+			TaskID: task.ID,
+			Phase:  model.TaskPhaseConnecting,
+			Steps:  cloneSteps(steps),
+		},
 	}
-
-	emit := func(p model.TaskProgress) {
-		if onProgress == nil {
-			return
-		}
-		p.Steps = cloneSteps(p.Steps)
-		emitMu.Lock()
-		onProgress(p)
-		emitMu.Unlock()
-	}
-
-	fail := func(err error, output string, copied int, totalBytes int64) SyncResult {
-		logf("ERROR: %v (%s)", err, output)
-		cat, detail, hint := ClassifyErrorWithLang(output, err, lang)
-		progMu.Lock()
-		finalSteps := FinalizeSteps(curProg.Steps, model.TaskStatusError, detail, lang)
-		curProg.Phase = model.TaskPhaseFailed
-		curProg.Steps = finalSteps
-		snap := curProg
-		progMu.Unlock()
-		emit(snap)
-		return SyncResult{
-			Status:           model.TaskStatusError,
-			Phase:            model.TaskPhaseFailed,
-			MessagesCopied:   copied,
-			BytesTransferred: totalBytes,
-			LogFile:          safeLog,
-			ErrorCategory:    cat,
-			ErrorDetail:      detail,
-			ErrorHint:        hint,
-			Steps:            finalSteps,
-		}
-	}
-
-	cancelRes := func(copied int, totalBytes int64) SyncResult {
-		detail := i18n.StepLabel(lang, "cancelled")
-		logf("CANCELLED: %s", detail)
-		progMu.Lock()
-		finalSteps := FinalizeSteps(curProg.Steps, model.TaskStatusCancelled, detail, lang)
-		curProg.Phase = model.TaskPhaseCancelled
-		curProg.Steps = finalSteps
-		snap := curProg
-		progMu.Unlock()
-		emit(snap)
-		return SyncResult{
-			Status:           model.TaskStatusCancelled,
-			Phase:            model.TaskPhaseCancelled,
-			MessagesCopied:   copied,
-			BytesTransferred: totalBytes,
-			LogFile:          safeLog,
-			Steps:            finalSteps,
-		}
-	}
-
-	emit(curProg)
+	sess.emit(sess.curProg)
 
 	srcPort := task.SourcePort
 	if srcPort <= 0 {
 		srcPort = ews.DefaultPort
 	}
-	dstHost, dstPort, dstMode, err := resolveSideEndpoint(task.DestinationServer, task.DestinationPort, task.DestTLSMode)
-	if err != nil {
-		return fail(err, err.Error(), 0, 0)
-	}
-
 	ewsCli, err := ews.NewClient(ews.Config{
 		Server:        strings.TrimSpace(task.SourceServer),
 		Port:          srcPort,
@@ -136,146 +257,330 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 		Username:      task.SourceAccount,
 		Password:      task.SourcePassword,
 		Timeout:       90 * time.Second,
+		RootCAs:       r.EWSRootCAs,
 	})
 	if err != nil {
-		return fail(err, err.Error(), 0, 0)
+		return sess.fail(err, err.Error())
 	}
 	defer ewsCli.Close()
 
-	logf("EWS->IMAP native sync started: source=%s (%s) -> dest=%s:%d (%s, %s)",
-		ewsCli.EndpointURL(), task.SourceAccount, dstHost, dstPort, dstMode, task.DestinationAccount)
+	sess.logf("EWS migration started: source=%s (%s) scopes=[mail:%v calendar:%v contacts:%v] dest=%s",
+		ewsCli.EndpointURL(), task.SourceAccount, task.SyncMail, task.SyncCalendar, task.SyncContacts, task.DestinationAccount)
 
 	if err := ewsCli.ValidateCredentials(ctx); err != nil {
 		if ctx.Err() != nil {
-			return cancelRes(0, 0)
+			return sess.cancelRes()
 		}
-		return fail(err, "Host1 EWS login failed: "+err.Error(), 0, 0)
+		return sess.fail(err, "Host1 EWS login failed: "+err.Error())
 	}
-	logf("Host1 EWS authentication OK")
-
-	dialDest := func() (*imapclient.Client, error) {
-		return dialAndLoginIMAP(ctx, dstHost, dstPort, dstMode, task.DestSkipTLSVerify, task.DestinationAccount, task.DestinationPassword)
-	}
-
-	ctrlIMAP, err := dialDest()
-	if err != nil {
-		if ctx.Err() != nil {
-			return cancelRes(0, 0)
-		}
-		return fail(err, "Host2 IMAP login failed: "+err.Error(), 0, 0)
-	}
-	defer func() {
-		_ = ctrlIMAP.Logout()
-		_ = ctrlIMAP.Terminate()
-	}()
-	logf("Host2 IMAP authentication OK")
-
-	progMu.Lock()
-	curProg.Phase = model.TaskPhaseScanning
-	curProg.Steps = advanceStepsToPhase(curProg.Steps, "scanning", "", time.Now().Unix())
-	scanSnap := curProg
-	progMu.Unlock()
-	emit(scanSnap)
-
-	scanStart := time.Now()
-	folders, err := ewsCli.ListMailFolders(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return cancelRes(0, 0)
-		}
-		return fail(err, "Host1 EWS ListMailFolders failed: "+err.Error(), 0, 0)
-	}
-
-	totalMsgs := 0
-	for _, f := range folders {
-		totalMsgs += f.TotalCount
-	}
-	logf("Scanned %d mail folders (%d total messages) in %s", len(folders), totalMsgs, time.Since(scanStart).Round(time.Millisecond))
-
-	destFolders, destDelim, err := listIMAPFolders(ctrlIMAP)
-	if err != nil {
-		if ctx.Err() != nil {
-			return cancelRes(0, 0)
-		}
-		return fail(err, "Host2 IMAP LIST failed: "+err.Error(), 0, 0)
-	}
-
-	progMu.Lock()
-	curProg.FoldersTotal = len(folders)
-	curProg.MsgsTotal = totalMsgs
-	curProg.Phase = model.TaskPhaseSyncing
-	curProg.Steps = advanceStepsToPhase(curProg.Steps, "syncing", "", time.Now().Unix())
-	syncSnap := curProg
-	progMu.Unlock()
-	emit(syncSnap)
+	sess.logf("Host1 EWS authentication OK")
 
 	var (
-		msgsDoneAtomic    atomic.Int64
+		ctrlIMAP *imapclient.Client
+		dialDest func() (*imapclient.Client, error)
+	)
+	if task.SyncMail {
+		dstHost, dstPort, dstMode, err := resolveSideEndpoint(task.DestinationServer, task.DestinationPort, task.DestTLSMode)
+		if err != nil {
+			return sess.fail(err, err.Error())
+		}
+		dialDest = func() (*imapclient.Client, error) {
+			return dialAndLoginIMAP(ctx, dstHost, dstPort, dstMode, task.DestSkipTLSVerify, task.DestinationAccount, task.DestinationPassword)
+		}
+		ctrlIMAP, err = dialDest()
+		if err != nil {
+			if ctx.Err() != nil {
+				return sess.cancelRes()
+			}
+			return sess.fail(err, "Host2 IMAP login failed: "+err.Error())
+		}
+		defer func() {
+			if ctrlIMAP != nil {
+				_ = ctrlIMAP.Logout()
+				_ = ctrlIMAP.Terminate()
+			}
+		}()
+		sess.logf("Host2 IMAP authentication OK (%s:%d, %s)", dstHost, dstPort, dstMode)
+	}
+
+	var (
+		davCli *dav.Client
+		disc   *dav.DiscoveryResult
+	)
+	if task.SyncCalendar || task.SyncContacts {
+		davCli, err = dav.NewClient(dav.Config{
+			BaseURL:       strings.TrimSpace(task.DestDAVURL),
+			DestServer:    strings.TrimSpace(task.DestinationServer),
+			Username:      task.DestinationAccount,
+			Password:      task.DestinationPassword,
+			SkipTLSVerify: task.DestSkipTLSVerify,
+			Timeout:       90 * time.Second,
+			RootCAs:       r.DAVRootCAs,
+		})
+		if err != nil {
+			return sess.fail(err, "Host2 DAV client init failed: "+err.Error())
+		}
+		defer davCli.Close()
+
+		disc, err = davCli.Discover(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return sess.cancelRes()
+			}
+			return sess.fail(err, "Host2 DAV discovery failed: "+err.Error())
+		}
+		sess.logf("Host2 DAV discovery OK: base=%s calHome=%s abHome=%s zimbra=%v",
+			davCli.BaseURL(), disc.CalendarHomeURL, disc.AddressBookHomeURL, disc.IsZimbra)
+	}
+
+	sess.setPhase(model.TaskPhaseScanning, "scanning", "")
+
+	scanStart := time.Now()
+	var (
+		mailFolders    []ews.MailFolder
+		destFolders    map[string]string
+		destDelim      string
+		mailScanErr    error
+		calFolders     []ews.CalendarFolder
+		calScanErr     error
+		contactFolders []ews.ContactFolder
+		contactScanErr error
+	)
+
+	if task.SyncMail {
+		mailFolders, mailScanErr = ewsCli.ListMailFolders(ctx)
+		if mailScanErr != nil {
+			if ctx.Err() != nil {
+				return sess.cancelRes()
+			}
+			if errors.Is(mailScanErr, ews.ErrAuthFailed) {
+				return sess.fail(mailScanErr, "Host1 EWS ListMailFolders failed: "+mailScanErr.Error())
+			}
+			sess.logf("WARN: Host1 EWS ListMailFolders failed: %v", mailScanErr)
+		} else {
+			destFolders, destDelim, mailScanErr = listIMAPFolders(ctrlIMAP)
+			if mailScanErr != nil {
+				if ctx.Err() != nil {
+					return sess.cancelRes()
+				}
+				if isAuthFatalError(mailScanErr, mailScanErr.Error(), lang) {
+					return sess.fail(mailScanErr, "Host2 IMAP LIST failed: "+mailScanErr.Error())
+				}
+				sess.logf("WARN: Host2 IMAP LIST failed: %v", mailScanErr)
+			}
+		}
+	}
+
+	if task.SyncCalendar {
+		calFolders, calScanErr = ewsCli.ListCalendarFolders(ctx)
+		if calScanErr != nil {
+			if ctx.Err() != nil {
+				return sess.cancelRes()
+			}
+			if errors.Is(calScanErr, ews.ErrAuthFailed) {
+				return sess.fail(calScanErr, "Host1 EWS ListCalendarFolders failed: "+calScanErr.Error())
+			}
+			sess.logf("WARN: Host1 EWS ListCalendarFolders failed: %v", calScanErr)
+		}
+	}
+
+	if task.SyncContacts {
+		contactFolders, contactScanErr = ewsCli.ListContactFolders(ctx)
+		if contactScanErr != nil {
+			if ctx.Err() != nil {
+				return sess.cancelRes()
+			}
+			if errors.Is(contactScanErr, ews.ErrAuthFailed) {
+				return sess.fail(contactScanErr, "Host1 EWS ListContactFolders failed: "+contactScanErr.Error())
+			}
+			sess.logf("WARN: Host1 EWS ListContactFolders failed: %v", contactScanErr)
+		}
+	}
+
+	totalItems := 0
+	for _, f := range mailFolders {
+		totalItems += f.TotalCount
+	}
+	for _, f := range calFolders {
+		totalItems += f.TotalCount
+	}
+	for _, f := range contactFolders {
+		totalItems += f.TotalCount
+	}
+
+	overallFolders := len(mailFolders) + len(calFolders) + len(contactFolders)
+	sess.overallFolders = overallFolders
+	sess.overallTotal.Store(int64(totalItems))
+	sess.copyStartTime = time.Now()
+
+	sess.logf("Scanned folders (mail=%d, calendar=%d, contacts=%d, items=%d) in %s",
+		len(mailFolders), len(calFolders), len(contactFolders), totalItems, time.Since(scanStart).Round(time.Millisecond))
+
+	sess.progMu.Lock()
+	sess.curProg.FoldersTotal = overallFolders
+	sess.curProg.MsgsTotal = totalItems
+	sess.progMu.Unlock()
+
+	var outcomes []stageOutcome
+	foldersDoneBase := 0
+
+	if task.SyncMail {
+		sess.setPhase(model.TaskPhaseSyncing, "sync_mail", "")
+		out := runEWSMailStage(ctx, sess, ewsCli, &ctrlIMAP, dialDest, mailFolders, destFolders, destDelim, mailScanErr, foldersDoneBase)
+		if out.cancelled {
+			return sess.cancelRes()
+		}
+		if out.aborted {
+			sess.markStepFailed("sync_mail", out.detail())
+			return sess.fail(out.firstErr, out.firstText)
+		}
+		if out.errCount > 0 {
+			sess.markStepFailed("sync_mail", out.detail())
+		} else {
+			sess.markStepCompleted("sync_mail", "")
+		}
+		outcomes = append(outcomes, out)
+		foldersDoneBase += len(mailFolders)
+	}
+
+	if task.SyncCalendar {
+		sess.setPhase(model.TaskPhaseSyncing, "sync_calendar", "")
+		out := runEWSCalendarStage(ctx, sess, ewsCli, davCli, disc.CalendarHomeURL, calFolders, calScanErr, foldersDoneBase)
+		if out.cancelled {
+			return sess.cancelRes()
+		}
+		if out.aborted {
+			sess.markStepFailed("sync_calendar", out.detail())
+			return sess.fail(out.firstErr, out.firstText)
+		}
+		if out.errCount > 0 {
+			sess.markStepFailed("sync_calendar", out.detail())
+		} else {
+			sess.markStepCompleted("sync_calendar", "")
+		}
+		outcomes = append(outcomes, out)
+		foldersDoneBase += len(calFolders)
+	}
+
+	if task.SyncContacts {
+		sess.setPhase(model.TaskPhaseSyncing, "sync_contacts", "")
+		out := runEWSContactsStage(ctx, sess, ewsCli, davCli, disc.AddressBookHomeURL, contactFolders, contactScanErr, foldersDoneBase)
+		if out.cancelled {
+			return sess.cancelRes()
+		}
+		if out.aborted {
+			sess.markStepFailed("sync_contacts", out.detail())
+			return sess.fail(out.firstErr, out.firstText)
+		}
+		if out.errCount > 0 {
+			sess.markStepFailed("sync_contacts", out.detail())
+		} else {
+			sess.markStepCompleted("sync_contacts", "")
+		}
+		outcomes = append(outcomes, out)
+		foldersDoneBase += len(contactFolders)
+	}
+
+	totalErrs := 0
+	highestCat := model.SyncErrorCategory("")
+	firstDetail := ""
+	stageParts := make([]string, 0, len(outcomes))
+	for _, o := range outcomes {
+		stageParts = append(stageParts, fmt.Sprintf("%s: %d", o.name, o.errCount))
+		if o.errCount > 0 {
+			totalErrs += o.errCount
+			if errorCategoryPriority(o.errCat) > errorCategoryPriority(highestCat) {
+				highestCat = o.errCat
+			}
+			if firstDetail == "" {
+				firstDetail = o.detail()
+			}
+		}
+	}
+
+	if totalErrs > 0 {
+		summary := strings.Join(stageParts, ", ")
+		if firstDetail != "" {
+			summary = summary + "; " + firstDetail
+		}
+		summary = truncateDetail(summary)
+		sess.logf("ERROR: migration finished with stage errors (%s)", summary)
+		return sess.failWithCategory(highestCat, summary)
+	}
+
+	sess.setPhase(model.TaskPhaseVerifying, "verifying", "")
+
+	totalBytes := sess.bytesCopied.Load()
+	msgsCopied := int(sess.msgsCopied.Load())
+	calCopied := int(sess.calCopied.Load())
+	contactsCopied := int(sess.contactsCopied.Load())
+
+	sess.progMu.Lock()
+	finalSteps := FinalizeSteps(sess.curProg.Steps, model.TaskStatusDone, "", lang)
+	sess.curProg.Phase = model.TaskPhaseCompleted
+	sess.curProg.Percent = 100
+	sess.curProg.FoldersDone = overallFolders
+	if sess.curProg.MsgsTotal > 0 && sess.curProg.MsgsDone < sess.curProg.MsgsTotal {
+		sess.curProg.MsgsDone = sess.curProg.MsgsTotal
+	}
+	sess.curProg.BytesCopied = formatBytesHuman(totalBytes)
+	sess.curProg.EtaSeconds = 0
+	sess.curProg.Steps = finalSteps
+	snap := sess.curProg
+	sess.progMu.Unlock()
+	sess.emit(snap)
+
+	return SyncResult{
+		Status:               model.TaskStatusDone,
+		Phase:                model.TaskPhaseCompleted,
+		MessagesCopied:       msgsCopied,
+		CalendarEventsCopied: calCopied,
+		ContactsCopied:       contactsCopied,
+		BytesTransferred:     totalBytes,
+		LogFile:              safeLog,
+		Steps:                finalSteps,
+	}
+}
+
+func runEWSMailStage(
+	ctx context.Context,
+	sess *ewsSyncSession,
+	ewsCli *ews.Client,
+	ctrlIMAPPtr **imapclient.Client,
+	dialDest func() (*imapclient.Client, error),
+	folders []ews.MailFolder,
+	destFolders map[string]string,
+	destDelim string,
+	scanErr error,
+	foldersDoneBase int,
+) stageOutcome {
+	out := stageOutcome{key: "sync_mail", name: "mail"}
+	tracker := &stageErrTracker{lang: sess.lang}
+	if scanErr != nil {
+		tracker.record(scanErr, scanErr.Error(), 1)
+		return tracker.toOutcome(out, 0)
+	}
+
+	ctrlIMAP := *ctrlIMAPPtr
+	stageStartTime := time.Now()
+	var (
 		msgsCopiedAtomic  atomic.Int64
 		msgsSkippedAtomic atomic.Int64
 		bytesCopiedAtomic atomic.Int64
-		itemErrorsAtomic  atomic.Int64
-		copyStartTime     = time.Now()
 	)
-
-	updateProgress := func(folderIdx int, folderName string) {
-		done := int(msgsDoneAtomic.Load())
-		copied := msgsCopiedAtomic.Load()
-		totalBytes := bytesCopiedAtomic.Load()
-
-		pct := 0
-		if totalMsgs > 0 {
-			pct = done * 100 / totalMsgs
-			if pct > 99 {
-				pct = 99
-			}
-		} else if len(folders) > 0 {
-			pct = folderIdx * 100 / len(folders)
-			if pct > 99 {
-				pct = 99
-			}
-		}
-
-		elapsed := time.Since(copyStartTime).Seconds()
-		speedStr := ""
-		etaSecs := 0
-		if elapsed >= 0.5 && copied > 0 {
-			rate := float64(copied) / elapsed
-			speedStr = fmt.Sprintf("%.1f msgs/s", rate)
-			remaining := totalMsgs - done
-			if remaining > 0 && rate > 0.01 {
-				etaSecs = int(float64(remaining) / rate)
-			}
-		}
-
-		progMu.Lock()
-		curProg.Phase = model.TaskPhaseSyncing
-		curProg.Percent = pct
-		curProg.CurrentFolder = folderName
-		curProg.FoldersDone = folderIdx
-		curProg.FoldersTotal = len(folders)
-		curProg.MsgsDone = done
-		curProg.MsgsTotal = totalMsgs
-		curProg.Speed = speedStr
-		curProg.BytesCopied = formatBytesHuman(totalBytes)
-		curProg.EtaSeconds = etaSecs
-		curProg.Steps = advanceStepsToPhase(curProg.Steps, "syncing", folderName, time.Now().Unix())
-		snap := curProg
-		snap.Steps = cloneSteps(curProg.Steps)
-		progMu.Unlock()
-		emit(snap)
-	}
 
 	for idx, folder := range folders {
 		if ctx.Err() != nil {
-			return cancelRes(int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
+			out.cancelled = true
+			out.copied = int(msgsCopiedAtomic.Load())
+			return out
 		}
 
-		destName := ensureDestFolder(ctrlIMAP, destFolders, destDelim, folder.IMAPPath, logf)
-		updateProgress(idx, destName)
+		destName := ensureDestFolder(ctrlIMAP, destFolders, destDelim, folder.IMAPPath, sess.logf)
+		sess.updateProgress("sync_mail", destName, foldersDoneBase+idx)
 
 		if folder.TotalCount == 0 {
-			logf("Folder %d/%d [%s]: 0 messages, skipping", idx+1, len(folders), destName)
+			sess.logf("Folder %d/%d [%s]: 0 messages, skipping", idx+1, len(folders), destName)
 			continue
 		}
 
@@ -284,27 +589,41 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 			// Reconnect control IMAP client once if it timed out during a previous large folder.
 			_ = ctrlIMAP.Terminate()
 			ctrlIMAP, err = dialDest()
+			*ctrlIMAPPtr = ctrlIMAP
 			if err != nil {
 				if ctx.Err() != nil {
-					return cancelRes(int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
+					out.cancelled = true
+					out.copied = int(msgsCopiedAtomic.Load())
+					return out
 				}
-				return fail(err, "Host2 IMAP reconnect failed: "+err.Error(), int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
+				tracker.record(err, "Host2 IMAP reconnect failed: "+err.Error(), 1)
+				return tracker.toOutcome(out, int(msgsCopiedAtomic.Load()))
 			}
 			existingIDs, err = fetchDestMessageIDs(ctrlIMAP, destName)
 			if err != nil {
 				if ctx.Err() != nil {
-					return cancelRes(int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
+					out.cancelled = true
+					out.copied = int(msgsCopiedAtomic.Load())
+					return out
 				}
-				return fail(err, fmt.Sprintf("Host2 deduplication failed on [%s]: %v", destName, err), int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
+				tracker.record(err, fmt.Sprintf("Host2 deduplication failed on [%s]: %v", destName, err), 1)
+				return tracker.toOutcome(out, int(msgsCopiedAtomic.Load()))
 			}
 		}
 
 		srcItems, err := ewsCli.ListFolderItems(ctx, folder.ID)
 		if err != nil {
 			if ctx.Err() != nil {
-				return cancelRes(int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
+				out.cancelled = true
+				out.copied = int(msgsCopiedAtomic.Load())
+				return out
 			}
-			return fail(err, fmt.Sprintf("Host1 EWS FindItem [%s] failed: %v", folder.IMAPPath, err), int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
+			tracker.record(err, fmt.Sprintf("Host1 EWS FindItem [%s] failed: %v", folder.IMAPPath, err), 1)
+			return tracker.toOutcome(out, int(msgsCopiedAtomic.Load()))
+		}
+
+		if len(srcItems) > folder.TotalCount {
+			sess.overallTotal.Add(int64(len(srcItems) - folder.TotalCount))
 		}
 
 		var toCopy []ews.ItemSummary
@@ -312,18 +631,18 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 		for _, it := range srcItems {
 			if it.MessageID != "" && existingIDs[it.MessageID] {
 				skippedHere++
-				msgsDoneAtomic.Add(1)
 				msgsSkippedAtomic.Add(1)
+				sess.overallDone.Add(1)
 				continue
 			}
 			toCopy = append(toCopy, it)
 		}
 
-		logf("Folder %d/%d [%s]: source=%d, existing=%d, skipped=%d, to_copy=%d",
+		sess.logf("Folder %d/%d [%s]: source=%d, existing=%d, skipped=%d, to_copy=%d",
 			idx+1, len(folders), destName, len(srcItems), len(existingIDs), skippedHere, len(toCopy))
 
 		if skippedHere > 0 {
-			updateProgress(idx, destName)
+			sess.updateProgress("sync_mail", destName, foldersDoneBase+idx)
 		}
 		if len(toCopy) == 0 {
 			continue
@@ -350,10 +669,7 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 			batches = append(batches, curBatch)
 		}
 
-		workerCount := ewsDefaultWorkers
-		if len(batches) < workerCount {
-			workerCount = len(batches)
-		}
+		workerCount := min(ewsDefaultWorkers, len(batches))
 
 		folderCtx, cancelFolder := context.WithCancel(ctx)
 		batchCh := make(chan []ews.ItemSummary, len(batches))
@@ -361,17 +677,6 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 			batchCh <- b
 		}
 		close(batchCh)
-
-		var fatalMu sync.Mutex
-		var fatalErr error
-		setFatal := func(e error) {
-			fatalMu.Lock()
-			if fatalErr == nil {
-				fatalErr = e
-			}
-			fatalMu.Unlock()
-			cancelFolder()
-		}
 
 		var wg sync.WaitGroup
 		for w := 0; w < workerCount; w++ {
@@ -381,7 +686,8 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 				dstCli, dErr := dialDest()
 				if dErr != nil {
 					if folderCtx.Err() == nil {
-						setFatal(fmt.Errorf("Host2 IMAP worker connect failed: %w", dErr))
+						tracker.record(dErr, fmt.Sprintf("Host2 IMAP worker connect failed: %v", dErr), 1)
+						cancelFolder()
 					}
 					return
 				}
@@ -406,17 +712,14 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 						if folderCtx.Err() != nil {
 							return
 						}
-						if errors.Is(fErr, ews.ErrAuthFailed) {
-							setFatal(fErr)
+						sess.logf("WARN: EWS batch fetch error in [%s]: %v", destName, fErr)
+						sess.overallDone.Add(int64(len(ids)))
+						exceeded := tracker.record(fErr, fmt.Sprintf("EWS fetch [%s]: %v", destName, fErr), int64(len(ids)))
+						sess.updateProgress("sync_mail", destName, foldersDoneBase+idx)
+						if exceeded {
+							cancelFolder()
 							return
 						}
-						logf("WARN: EWS batch fetch error in [%s]: %v", destName, fErr)
-						if itemErrorsAtomic.Add(int64(len(ids))) > ewsMaxItemErrors {
-							setFatal(fmt.Errorf("too many EWS fetch errors: %w", fErr))
-							return
-						}
-						msgsDoneAtomic.Add(int64(len(ids)))
-						updateProgress(idx, destName)
 						continue
 					}
 
@@ -425,12 +728,12 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 							return
 						}
 						if msg.Err != nil || len(msg.RawMIME) == 0 {
-							logf("WARN: skipping unreadable EWS item %s in [%s]: %v", msg.ID, destName, msg.Err)
-							if itemErrorsAtomic.Add(1) > ewsMaxItemErrors {
-								setFatal(fmt.Errorf("too many unreadable items: %v", msg.Err))
+							sess.logf("WARN: skipping unreadable EWS item %s in [%s]: %v", msg.ID, destName, msg.Err)
+							sess.overallDone.Add(1)
+							if tracker.record(msg.Err, fmt.Sprintf("unreadable item [%s]: %v", destName, msg.Err), 1) {
+								cancelFolder()
 								return
 							}
-							msgsDoneAtomic.Add(1)
 							continue
 						}
 
@@ -462,78 +765,52 @@ func (r *ImapsyncRunner) runEWSToIMAP(ctx context.Context, task model.Task, safe
 								return
 							}
 							if strings.Contains(strings.ToUpper(appendErr.Error()), "OVERQUOTA") {
-								setFatal(fmt.Errorf("Host2 OVERQUOTA: %w", appendErr))
+								tracker.record(appendErr, "Host2 OVERQUOTA: "+appendErr.Error(), 1)
+								cancelFolder()
 								return
 							}
-							logf("WARN: IMAP APPEND failed in [%s] (%d bytes): %v", destName, len(msg.RawMIME), appendErr)
-							if itemErrorsAtomic.Add(1) > ewsMaxItemErrors {
-								setFatal(fmt.Errorf("too many IMAP APPEND errors: %w", appendErr))
+							sess.logf("WARN: IMAP APPEND failed in [%s] (%d bytes): %v", destName, len(msg.RawMIME), appendErr)
+							sess.overallDone.Add(1)
+							if tracker.record(appendErr, fmt.Sprintf("IMAP APPEND [%s]: %v", destName, appendErr), 1) {
+								cancelFolder()
 								return
 							}
-							msgsDoneAtomic.Add(1)
 							continue
 						}
 
 						msgsCopiedAtomic.Add(1)
+						sess.msgsCopied.Add(1)
+						sess.overallCopied.Add(1)
 						bytesCopiedAtomic.Add(int64(len(msg.RawMIME)))
-						msgsDoneAtomic.Add(1)
+						sess.bytesCopied.Add(int64(len(msg.RawMIME)))
+						sess.overallDone.Add(1)
 					}
-					updateProgress(idx, destName)
+					sess.updateProgress("sync_mail", destName, foldersDoneBase+idx)
 				}
 			}()
 		}
 		wg.Wait()
 		cancelFolder()
 
-		if fatalErr != nil {
-			if ctx.Err() != nil {
-				return cancelRes(int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
-			}
-			return fail(fatalErr, fatalErr.Error(), int(msgsCopiedAtomic.Load()), bytesCopiedAtomic.Load())
+		if ctx.Err() != nil {
+			out.cancelled = true
+			out.copied = int(msgsCopiedAtomic.Load())
+			return out
+		}
+		if tracker.isAborted() || tracker.count.Load() > ewsMaxItemErrors {
+			return tracker.toOutcome(out, int(msgsCopiedAtomic.Load()))
 		}
 	}
 
 	copied := int(msgsCopiedAtomic.Load())
 	skipped := int(msgsSkippedAtomic.Load())
 	totalBytes := bytesCopiedAtomic.Load()
-	itemErrs := int(itemErrorsAtomic.Load())
+	itemErrs := int(tracker.count.Load())
 
-	progMu.Lock()
-	curProg.Phase = model.TaskPhaseVerifying
-	curProg.Steps = advanceStepsToPhase(curProg.Steps, "verifying", "", time.Now().Unix())
-	verSnap := curProg
-	progMu.Unlock()
-	emit(verSnap)
+	sess.logf("Completed EWS->IMAP sync: copied=%d skipped=%d errors=%d bytes=%s elapsed=%s",
+		copied, skipped, itemErrs, formatBytesHuman(totalBytes), time.Since(stageStartTime).Round(time.Second))
 
-	logf("Completed EWS->IMAP sync: copied=%d skipped=%d errors=%d bytes=%s elapsed=%s",
-		copied, skipped, itemErrs, formatBytesHuman(totalBytes), time.Since(copyStartTime).Round(time.Second))
-
-	if itemErrs > 0 {
-		msg := fmt.Sprintf("EWS sync finished with %d failed messages (copied=%d, skipped=%d); inspect task log before retiring source mailbox", itemErrs, copied, skipped)
-		return fail(errors.New(msg), msg, copied, totalBytes)
-	}
-
-	progMu.Lock()
-	finalSteps := FinalizeSteps(curProg.Steps, model.TaskStatusDone, "", lang)
-	curProg.Phase = model.TaskPhaseCompleted
-	curProg.Percent = 100
-	curProg.FoldersDone = len(folders)
-	curProg.MsgsDone = totalMsgs
-	curProg.BytesCopied = formatBytesHuman(totalBytes)
-	curProg.EtaSeconds = 0
-	curProg.Steps = finalSteps
-	snap := curProg
-	progMu.Unlock()
-	emit(snap)
-
-	return SyncResult{
-		Status:           model.TaskStatusDone,
-		Phase:            model.TaskPhaseCompleted,
-		MessagesCopied:   copied,
-		BytesTransferred: totalBytes,
-		LogFile:          safeLog,
-		Steps:            finalSteps,
-	}
+	return tracker.toOutcome(out, copied)
 }
 
 func dialAndLoginIMAP(ctx context.Context, host string, port int, mode model.TLSMode, skipVerify bool, user, pass string) (*imapclient.Client, error) {

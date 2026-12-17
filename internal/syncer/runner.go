@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"imap-sync/internal/i18n"
 	"imap-sync/internal/imap"
 	"imap-sync/internal/model"
+	"imap-sync/internal/store"
 )
 
 const (
@@ -30,15 +32,17 @@ const (
 var reLogSafeChars = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 
 type SyncResult struct {
-	Status           model.TaskStatus
-	Phase            model.TaskPhase
-	MessagesCopied   int
-	BytesTransferred int64
-	LogFile          string
-	ErrorCategory    model.SyncErrorCategory
-	ErrorDetail      string
-	ErrorHint        string
-	Steps            []model.TaskStep
+	Status               model.TaskStatus
+	Phase                model.TaskPhase
+	MessagesCopied       int
+	CalendarEventsCopied int
+	ContactsCopied       int
+	BytesTransferred     int64
+	LogFile              string
+	ErrorCategory        model.SyncErrorCategory
+	ErrorDetail          string
+	ErrorHint            string
+	Steps                []model.TaskStep
 }
 
 type SyncRunner interface {
@@ -49,6 +53,8 @@ type ImapsyncRunner struct {
 	BinaryPath string
 	LogDir     string
 	Language   string
+	EWSRootCAs *x509.CertPool
+	DAVRootCAs *x509.CertPool
 }
 
 func NewImapsyncRunner(logDir string) *ImapsyncRunner {
@@ -67,19 +73,43 @@ func containsControlOrNull(s string) bool {
 }
 
 func ValidateTaskInputs(task model.Task) error {
+	if !task.HasAnySyncScope() {
+		return fmt.Errorf("invalid input: at least one sync scope must be enabled")
+	}
+	if task.SourceTLSMode != model.TLSModeEWS && (task.SyncCalendar || task.SyncContacts) {
+		return fmt.Errorf("invalid input: calendar and contacts sync require EWS source")
+	}
 	if containsControlOrNull(task.SourceServer) ||
 		containsControlOrNull(task.SourceAccount) ||
 		containsControlOrNull(task.SourcePassword) ||
 		containsControlOrNull(task.DestinationServer) ||
 		containsControlOrNull(task.DestinationAccount) ||
-		containsControlOrNull(task.DestinationPassword) {
+		containsControlOrNull(task.DestinationPassword) ||
+		containsControlOrNull(task.DestDAVURL) {
 		return fmt.Errorf("invalid input: control characters (\\r, \\n, \\x00) are not allowed")
 	}
 	if err := imap.ValidateCredentialInput(task.SourceServer, task.SourceAccount, task.SourcePassword); err != nil {
 		return fmt.Errorf("invalid source input: %w", err)
 	}
-	if err := imap.ValidateCredentialInput(task.DestinationServer, task.DestinationAccount, task.DestinationPassword); err != nil {
-		return fmt.Errorf("invalid destination input: %w", err)
+	if strings.TrimSpace(task.DestDAVURL) != "" {
+		if _, err := store.ValidateDAVURL(task.DestDAVURL); err != nil {
+			return fmt.Errorf("invalid destination DAV URL: %w", err)
+		}
+	}
+	if task.SyncMail || strings.TrimSpace(task.DestDAVURL) == "" {
+		if err := imap.ValidateCredentialInput(task.DestinationServer, task.DestinationAccount, task.DestinationPassword); err != nil {
+			return fmt.Errorf("invalid destination input: %w", err)
+		}
+	} else {
+		if task.DestinationAccount == "" || task.DestinationPassword == "" ||
+			strings.HasPrefix(task.DestinationAccount, "-") || strings.ContainsAny(task.DestinationAccount, " \t\v\f") {
+			return fmt.Errorf("invalid destination input: invalid destination account or password")
+		}
+		if strings.TrimSpace(task.DestinationServer) != "" {
+			if _, _, err := imap.ValidateServerAddress(task.DestinationServer, 993); err != nil {
+				return fmt.Errorf("invalid destination input: %w", err)
+			}
+		}
 	}
 	if task.SourcePort < 0 || task.SourcePort > 65535 {
 		return fmt.Errorf("invalid input: source port %d out of range", task.SourcePort)
@@ -249,6 +279,22 @@ func (r *ImapsyncRunner) Run(ctx context.Context, task model.Task, logBasename s
 	}
 
 	if err := ValidateTaskInputs(task); err != nil {
+		if task.SourceTLSMode == model.TLSModeEWS {
+			cat, detail, hint := ClassifyErrorWithLang(err.Error(), err, lang)
+			steps := FinalizeSteps(NewInitialStepsForScope(lang, task.SyncMail, task.SyncCalendar, task.SyncContacts), model.TaskStatusError, detail, lang)
+			if onProgress != nil {
+				onProgress(model.TaskProgress{TaskID: task.ID, Phase: model.TaskPhaseFailed, Steps: steps})
+			}
+			return SyncResult{
+				Status:        model.TaskStatusError,
+				Phase:         model.TaskPhaseFailed,
+				LogFile:       safeLog,
+				ErrorCategory: cat,
+				ErrorDetail:   detail,
+				ErrorHint:     hint,
+				Steps:         steps,
+			}
+		}
 		return failResult(err, err.Error())
 	}
 
@@ -257,7 +303,7 @@ func (r *ImapsyncRunner) Run(ctx context.Context, task model.Task, logBasename s
 	}
 
 	if task.SourceTLSMode == model.TLSModeEWS {
-		return r.runEWSToIMAP(ctx, task, safeLog, onProgress)
+		return r.runEWSMigration(ctx, task, safeLog, onProgress)
 	}
 
 	tempDir, err := os.MkdirTemp("", "mms-task-*")

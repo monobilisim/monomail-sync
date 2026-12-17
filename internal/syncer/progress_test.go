@@ -193,6 +193,7 @@ func TestBuildImapsyncArgsAndValidation(t *testing.T) {
 		DestTLSMode:         model.TLSModeStartTLS,
 		DestSkipTLSVerify:   true,
 		DestinationPassword: "dst-secret",
+		SyncMail:            true,
 	}
 
 	args, err := BuildImapsyncArgs(baseTask, "/tmp/t/pass1", "/tmp/t/pass2", "/tmp/t", "LOG_imapsync", "task_12.log")
@@ -329,6 +330,7 @@ exit 0
 		DestinationPort:     993,
 		DestTLSMode:         model.TLSModeTLS,
 		DestinationPassword: "secret-two",
+		SyncMail:            true,
 	}
 
 	var seenPhases []model.TaskPhase

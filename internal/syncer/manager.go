@@ -271,6 +271,13 @@ func (m *Manager) publish(evt SSEEvent) {
 	}
 }
 
+func initialStepsForTask(lang string, t model.Task) []model.TaskStep {
+	if t.SourceTLSMode == model.TLSModeEWS {
+		return NewInitialStepsForScope(lang, t.SyncMail, t.SyncCalendar, t.SyncContacts)
+	}
+	return NewInitialSteps(lang)
+}
+
 func (m *Manager) EnqueueTask(ctx context.Context, t *model.Task) (*model.Task, error) {
 	if t == nil {
 		return nil, store.ErrInvalidInput
@@ -283,7 +290,7 @@ func (m *Manager) EnqueueTask(ctx context.Context, t *model.Task) (*model.Task, 
 	copyTask.Status = model.TaskStatusPending
 	copyTask.Phase = model.TaskPhaseQueued
 	if len(copyTask.Steps) == 0 {
-		copyTask.Steps = NewInitialSteps(m.effectiveLang())
+		copyTask.Steps = initialStepsForTask(m.effectiveLang(), copyTask)
 	}
 
 	created, err := m.store.CreateTask(ctx, &copyTask)
@@ -312,7 +319,7 @@ func (m *Manager) EnqueueBulkJob(ctx context.Context, job *model.BulkJob, tasks 
 		prepared[i].Status = model.TaskStatusPending
 		prepared[i].Phase = model.TaskPhaseQueued
 		if len(prepared[i].Steps) == 0 {
-			prepared[i].Steps = NewInitialSteps(lang)
+			prepared[i].Steps = initialStepsForTask(lang, prepared[i])
 		}
 	}
 
@@ -386,7 +393,7 @@ func (m *Manager) RetryTask(ctx context.Context, id int64) (*model.Task, error) 
 		return nil, err
 	}
 
-	initSteps := NewInitialSteps(m.lang)
+	initSteps := initialStepsForTask(m.effectiveLang(), *retried)
 	_ = m.store.UpdateTaskProgress(ctx, id, model.TaskProgress{
 		TaskID: id,
 		Phase:  model.TaskPhaseQueued,
@@ -513,7 +520,7 @@ func (m *Manager) claimNextTask() (*model.Task, context.Context, string) {
 	}
 
 	taskCtx, cancel := context.WithCancel(m.rootCtx)
-	initSteps := NewInitialSteps(m.effectiveLang())
+	initSteps := initialStepsForTask(m.effectiveLang(), *chosen)
 	initSteps = advanceStepsToPhase(initSteps, "connecting", "", time.Now().Unix())
 
 	m.mu.Lock()
@@ -624,12 +631,14 @@ func (m *Manager) executeTask(taskCtx context.Context, task *model.Task, logBase
 	persistCtx, persistCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer persistCancel()
 
-	if err := m.store.CompleteTask(
+	if err := m.store.CompleteTaskWithCounts(
 		persistCtx,
 		task.ID,
 		result.Status,
 		result.Phase,
 		result.MessagesCopied,
+		result.CalendarEventsCopied,
+		result.ContactsCopied,
 		result.BytesTransferred,
 		result.ErrorCategory,
 		result.ErrorDetail,
@@ -645,15 +654,17 @@ func (m *Manager) executeTask(taskCtx context.Context, task *model.Task, logBase
 		m.publish(SSEEvent{
 			Type: "task_update",
 			Data: map[string]any{
-				"id":              task.ID,
-				"task_id":         task.ID,
-				"status":          result.Status,
-				"phase":           result.Phase,
-				"error_category":  result.ErrorCategory,
-				"error_detail":    result.ErrorDetail,
-				"error_hint":      result.ErrorHint,
-				"messages_copied": result.MessagesCopied,
-				"steps":           result.Steps,
+				"id":                     task.ID,
+				"task_id":                task.ID,
+				"status":                 result.Status,
+				"phase":                  result.Phase,
+				"error_category":         result.ErrorCategory,
+				"error_detail":           result.ErrorDetail,
+				"error_hint":             result.ErrorHint,
+				"messages_copied":        result.MessagesCopied,
+				"calendar_events_copied": result.CalendarEventsCopied,
+				"contacts_copied":        result.ContactsCopied,
+				"steps":                  result.Steps,
 			},
 		})
 	}
