@@ -774,18 +774,8 @@ func runEWSMailStage(
 							}
 						}
 
-						isQuotaErr := func(e error) bool {
-							if e == nil {
-								return false
-							}
-							if strings.Contains(strings.ToUpper(e.Error()), "OVERQUOTA") {
-								return true
-							}
-							return classifyEWSSyncError(e, e.Error(), sess.lang) == model.ErrorCategoryQuota
-						}
-
 						appendErr := dstCli.Append(destName, flags, ts, bytes.NewReader(msg.RawMIME))
-						if appendErr != nil && !isQuotaErr(appendErr) {
+						if appendErr != nil && !isMailboxStorageQuotaErr(appendErr) {
 							// Reconnect once on broken pipe / idle timeout.
 							_ = dstCli.Terminate()
 							newCli, rErr := dialDest()
@@ -798,7 +788,7 @@ func runEWSMailStage(
 							if folderCtx.Err() != nil {
 								return
 							}
-							if isQuotaErr(appendErr) {
+							if isMailboxStorageQuotaErr(appendErr) {
 								sess.logf("WARN: Host2 IMAP OVERQUOTA in [%s]: %v", destName, appendErr)
 								tracker.record(appendErr, "Host2 OVERQUOTA: "+appendErr.Error(), 1)
 								tracker.stopStage()
@@ -847,6 +837,21 @@ func runEWSMailStage(
 		copied, skipped, itemErrs, formatBytesHuman(totalBytes), time.Since(stageStartTime).Round(time.Second))
 
 	return tracker.toOutcome(out, copied)
+}
+
+func isMailboxStorageQuotaErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return containsAny(lower,
+		"overquota",
+		"mailbox is full",
+		"quota limit",
+		"not enough disk quota",
+		"exceeded storage",
+		"insufficient storage",
+	)
 }
 
 func dialAndLoginIMAP(ctx context.Context, host string, port int, mode model.TLSMode, skipVerify bool, user, pass string) (*imapclient.Client, error) {

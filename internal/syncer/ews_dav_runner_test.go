@@ -1148,4 +1148,17 @@ func TestRunEWSMigrationMailOverquotaIsolatesAndContinuesDAV(t *testing.T) {
 	if stepMap["sync_calendar"].Status != "completed" || stepMap["sync_contacts"].Status != "completed" {
 		t.Fatalf("expected calendar and contacts completed, got cal=%s contacts=%s", stepMap["sync_calendar"].Status, stepMap["sync_contacts"].Status)
 	}
+
+	if !isMailboxStorageQuotaErr(errors.New("NO [OVERQUOTA] quota exceeded")) {
+		t.Fatal("expected OVERQUOTA to match isMailboxStorageQuotaErr")
+	}
+	if !isMailboxStorageQuotaErr(errors.New("Mailbox is full")) {
+		t.Fatal("expected Mailbox is full to match isMailboxStorageQuotaErr")
+	}
+	if isMailboxStorageQuotaErr(errors.New("maximum message size exceeded")) {
+		t.Fatal("expected maximum message size exceeded NOT to match isMailboxStorageQuotaErr")
+	}
+	if isMailboxStorageQuotaErr(errors.New("too many simultaneous connections")) {
+		t.Fatal("expected too many simultaneous connections NOT to match isMailboxStorageQuotaErr")
+	}
 }
