@@ -1,9 +1,11 @@
 package syncer
 
 import (
+	"bufio"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -120,17 +122,18 @@ func TestNewInitialStepsForScopeAndFailurePreservation(t *testing.T) {
 }
 
 type mockEWSDAVHarness struct {
-	ewsSrv       *httptest.Server
-	davSrv       *httptest.Server
-	mu           sync.Mutex
-	calPutCount  int
-	abPutCount   int
-	calItems     map[string]string
-	abItems      map[string]string
-	failFirstCal bool
-	failedOnce   bool
-	authAfterErr bool
-	davAuthFail  bool
+	ewsSrv           *httptest.Server
+	davSrv           *httptest.Server
+	mu               sync.Mutex
+	calPutCount      int
+	abPutCount       int
+	calItems         map[string]string
+	abItems          map[string]string
+	failFirstCal     bool
+	failedOnce       bool
+	authAfterErr     bool
+	davAuthFail      bool
+	propfindFallback bool
 }
 
 func newMockEWSDAVHarness(t *testing.T) *mockEWSDAVHarness {
@@ -277,7 +280,33 @@ func newMockEWSDAVHarness(t *testing.T) *mockEWSDAVHarness {
 </D:multistatus>`)
 				return
 			}
+			if (reqPath == "/dav/ali@example.com/Calendar/" || reqPath == "/dav/ali@example.com/Contacts/") && depth == "1" {
+				h.mu.Lock()
+				var items map[string]string
+				if strings.Contains(reqPath, "/Calendar/") {
+					items = h.calItems
+				} else {
+					items = h.abItems
+				}
+				var sb strings.Builder
+				sb.WriteString(`<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">`)
+				sb.WriteString(`<D:response><D:href>` + reqPath + `</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
+				for href := range items {
+					sb.WriteString(`<D:response><D:href>` + href + `</D:href><D:propstat><D:prop><D:getetag>"etag-1"</D:getetag><D:resourcetype/></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
+				}
+				sb.WriteString(`</D:multistatus>`)
+				h.mu.Unlock()
+				_, _ = io.WriteString(w, sb.String())
+				return
+			}
 		case "REPORT":
+			h.mu.Lock()
+			useFallback := h.propfindFallback
+			h.mu.Unlock()
+			if useFallback {
+				w.WriteHeader(http.StatusNotImplemented)
+				return
+			}
 			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 			w.WriteHeader(http.StatusMultiStatus)
 			h.mu.Lock()
@@ -631,5 +660,492 @@ func TestRunEWSMigrationNonAuthFollowedByAuthAbortsWithAuth(t *testing.T) {
 	}
 	if stepMap["sync_contacts"].Status != "skipped" {
 		t.Fatalf("expected sync_contacts skipped after calendar auth abort, got %s", stepMap["sync_contacts"].Status)
+	}
+
+	// Finding #3: non-default collection names prefer folder.Path to avoid collisions.
+	if got := davCollectionName("Projeler", "Ekip/Projeler", false); got != "Ekip/Projeler" {
+		t.Fatalf("expected non-default collection to prefer Path, got %q", got)
+	}
+	if got := davCollectionName("Takvim", "Calendar", true); got != "Takvim" {
+		t.Fatalf("expected default collection to prefer DisplayName, got %q", got)
+	}
+
+	// Finding #4: folder names containing auth keywords must not trigger auth abort when err != nil.
+	if isAuthFatalError(errors.New("connection failed"), "invalid credentials", "en") {
+		t.Fatal("expected non-auth err with auth-like msg/folder name NOT to trigger isAuthFatalError")
+	}
+}
+
+func TestRunEWSMigrationConcurrentWorkersMonotonicProgress(t *testing.T) {
+	const numEvents = 35
+	const numContacts = 60
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+	ewsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+
+		switch {
+		case strings.Contains(body, "<m:GetFolder>") && strings.Contains(body, `Id="calendar"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:CalendarFolder><t:FolderId Id="cal-root"/></t:CalendarFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="msg-root"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetFolder>") && strings.Contains(body, `Id="contacts"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:ContactsFolder><t:FolderId Id="contacts-root"/></t:ContactsFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="msg-root"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetFolder>"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="msg-root"/></t:Folder></m:Folders></m:GetFolderResponseMessage></m:ResponseMessages>
+</m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindFolder"):
+			_, _ = io.WriteString(w, fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindFolderResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="2" IncludesLastItemInRange="true"><t:Folders>
+    <t:CalendarFolder><t:FolderId Id="cal-root"/><t:ParentFolderId Id="msg-root"/><t:DisplayName>Calendar</t:DisplayName><t:TotalCount>%d</t:TotalCount><t:FolderClass>IPF.Appointment</t:FolderClass></t:CalendarFolder>
+    <t:ContactsFolder><t:FolderId Id="contacts-root"/><t:ParentFolderId Id="msg-root"/><t:DisplayName>Contacts</t:DisplayName><t:TotalCount>%d</t:TotalCount><t:FolderClass>IPF.Contact</t:FolderClass></t:ContactsFolder>
+  </t:Folders></m:RootFolder>
+</m:FindFolderResponseMessage></m:ResponseMessages></m:FindFolderResponse></s:Body></s:Envelope>`, numEvents, numContacts))
+		case strings.Contains(body, "<m:FindItem") && strings.Contains(body, `Id="cal-root"`):
+			var items strings.Builder
+			for i := 1; i <= numEvents; i++ {
+				items.WriteString(fmt.Sprintf(`<t:CalendarItem><t:ItemId Id="ev-%d"/><t:UID>uid-ev-%d</t:UID><t:Subject>Event %d</t:Subject><t:Size>128</t:Size><t:CalendarItemType>Single</t:CalendarItemType></t:CalendarItem>`, i, i, i))
+			}
+			_, _ = io.WriteString(w, fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="%d" IncludesLastItemInRange="true"><t:Items>%s</t:Items></m:RootFolder>
+</m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>`, numEvents, items.String()))
+		case strings.Contains(body, "<m:FindItem") && strings.Contains(body, `Id="contacts-root"`):
+			var items strings.Builder
+			for i := 1; i <= numContacts; i++ {
+				items.WriteString(fmt.Sprintf(`<t:Contact><t:ItemId Id="ct-%d"/><t:ItemClass>IPM.Contact</t:ItemClass><t:DisplayName>User %d</t:DisplayName></t:Contact>`, i, i))
+			}
+			_, _ = io.WriteString(w, fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="%d" IncludesLastItemInRange="true"><t:Items>%s</t:Items></m:RootFolder>
+</m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>`, numContacts, items.String()))
+		case strings.Contains(body, "<m:GetItem>") && strings.Contains(body, `Id="ev-`):
+			var msgs strings.Builder
+			for i := 1; i <= numEvents; i++ {
+				idAttr := fmt.Sprintf(`Id="ev-%d"`, i)
+				if strings.Contains(body, idAttr) {
+					ics := fmt.Sprintf("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:uid-ev-%d\r\nSUMMARY:Event %d\r\nDTSTART:20261220T090000Z\r\nDTEND:20261220T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", i, i)
+					msgs.WriteString(fmt.Sprintf(`<m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="ev-%d"/><t:MimeContent>%s</t:MimeContent><t:Subject>Event %d</t:Subject><t:UID>uid-ev-%d</t:UID></t:CalendarItem></m:Items></m:GetItemResponseMessage>`, i, b64(ics), i, i))
+				}
+			}
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>`+msgs.String()+`</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetItem>") && strings.Contains(body, `Id="ct-`):
+			var msgs strings.Builder
+			for i := 1; i <= numContacts; i++ {
+				idAttr := fmt.Sprintf(`Id="ct-%d"`, i)
+				if strings.Contains(body, idAttr) {
+					msgs.WriteString(fmt.Sprintf(`<m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:Contact><t:ItemId Id="ct-%d"/><t:DisplayName>User %d</t:DisplayName><t:GivenName>User</t:GivenName><t:Surname>%d</t:Surname><t:EmailAddresses><t:Entry Key="EmailAddress1">u%d@example.com</t:Entry></t:EmailAddresses></t:Contact></m:Items></m:GetItemResponseMessage>`, i, i, i, i))
+				}
+			}
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>`+msgs.String()+`</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer ewsSrv.Close()
+
+	h := newMockEWSDAVHarness(t)
+	ewsPool := x509.NewCertPool()
+	ewsPool.AddCert(ewsSrv.Certificate())
+	_, davPool := h.rootPools()
+
+	addr := strings.TrimPrefix(ewsSrv.URL, "https://")
+	ewsHost, portStr, _ := net.SplitHostPort(addr)
+	ewsPort, _ := strconv.Atoi(portStr)
+
+	runner := NewImapsyncRunner(t.TempDir())
+	runner.Language = "en"
+	runner.EWSRootCAs = ewsPool
+	runner.DAVRootCAs = davPool
+
+	task := model.Task{
+		ID:                  404,
+		SourceAccount:       "ali@example.com",
+		SourcePassword:      "src-pass",
+		SourceServer:        ewsHost,
+		SourcePort:          ewsPort,
+		SourceTLSMode:       model.TLSModeEWS,
+		DestinationAccount:  "ali@example.com",
+		DestinationPassword: "dst-pass",
+		DestDAVURL:          h.davSrv.URL + "/dav/",
+		SyncMail:            false,
+		SyncCalendar:        true,
+		SyncContacts:        true,
+	}
+
+	var (
+		updMu   sync.Mutex
+		updates []model.TaskProgress
+	)
+	res := runner.Run(context.Background(), task, "task_404.log", func(p model.TaskProgress) {
+		updMu.Lock()
+		updates = append(updates, p)
+		updMu.Unlock()
+	})
+	if res.Status != model.TaskStatusDone {
+		t.Fatalf("expected Done, got %s (%s)", res.Status, res.ErrorDetail)
+	}
+	if res.CalendarEventsCopied != numEvents || res.ContactsCopied != numContacts {
+		t.Fatalf("expected cal=%d contacts=%d, got cal=%d contacts=%d", numEvents, numContacts, res.CalendarEventsCopied, res.ContactsCopied)
+	}
+
+	prevPct, prevDone := -1, -1
+	for _, u := range updates {
+		if u.Percent < prevPct {
+			t.Fatalf("out-of-order Percent: %d -> %d", prevPct, u.Percent)
+		}
+		if u.MsgsDone < prevDone {
+			t.Fatalf("out-of-order MsgsDone: %d -> %d", prevDone, u.MsgsDone)
+		}
+		prevPct = u.Percent
+		prevDone = u.MsgsDone
+	}
+	if prevPct != 100 {
+		t.Fatalf("expected final Percent 100, got %d", prevPct)
+	}
+}
+
+func TestRunEWSMigrationPropfindFallbackHashDedup(t *testing.T) {
+	h := newMockEWSDAVHarness(t)
+	ewsHost, ewsPort := h.ewsHostPort()
+	ewsPool, davPool := h.rootPools()
+
+	runner := NewImapsyncRunner(t.TempDir())
+	runner.Language = "en"
+	runner.EWSRootCAs = ewsPool
+	runner.DAVRootCAs = davPool
+
+	task := model.Task{
+		ID:                  505,
+		SourceAccount:       "ali@example.com",
+		SourcePassword:      "src-pass",
+		SourceServer:        ewsHost,
+		SourcePort:          ewsPort,
+		SourceTLSMode:       model.TLSModeEWS,
+		DestinationAccount:  "ali@example.com",
+		DestinationPassword: "dst-pass",
+		DestDAVURL:          h.davSrv.URL + "/dav/",
+		SyncMail:            false,
+		SyncCalendar:        true,
+		SyncContacts:        true,
+	}
+
+	res1 := runner.Run(context.Background(), task, "task_505_1.log", nil)
+	if res1.Status != model.TaskStatusDone || res1.CalendarEventsCopied != 2 || res1.ContactsCopied != 2 {
+		t.Fatalf("unexpected run1 result: %+v", res1)
+	}
+
+	// Switch DAV mock to REPORT 501 so ListCalendarUIDs / ListContactUIDs fall back to PROPFIND href hashes.
+	h.mu.Lock()
+	h.propfindFallback = true
+	h.calPutCount = 0
+	h.abPutCount = 0
+	h.mu.Unlock()
+
+	res2 := runner.Run(context.Background(), task, "task_505_2.log", nil)
+	if res2.Status != model.TaskStatusDone {
+		t.Fatalf("expected run2 Done on PROPFIND fallback, got %s (%s)", res2.Status, res2.ErrorDetail)
+	}
+	if res2.CalendarEventsCopied != 0 || res2.ContactsCopied != 0 {
+		t.Fatalf("expected 0 copied on PROPFIND hash dedup, got cal=%d contacts=%d", res2.CalendarEventsCopied, res2.ContactsCopied)
+	}
+	h.mu.Lock()
+	puts := h.calPutCount + h.abPutCount
+	h.mu.Unlock()
+	if puts != 0 {
+		t.Fatalf("expected 0 PUTs on PROPFIND hash dedup, got %d", puts)
+	}
+}
+
+func TestRunEWSMigrationMailOverquotaIsolatesAndContinuesDAV(t *testing.T) {
+	raw1 := "Message-ID: <m1@example.com>\r\nSubject: First\r\n\r\nBody 1"
+	raw2 := "Message-ID: <m2@example.com>\r\nSubject: Second\r\n\r\nBody 2"
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+	h := newMockEWSDAVHarness(t)
+	h.ewsSrv.Close()
+	h.ewsSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		body := string(bodyBytes)
+		w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+
+		ics1 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cal-uid-1\r\nSUMMARY:E1\r\nDTSTART:20261218T090000Z\r\nDTEND:20261218T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+		ics2 := "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cal-uid-2\r\nSUMMARY:E2\r\nDTSTART:20261219T110000Z\r\nDTEND:20261219T120000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+
+		switch {
+		case strings.Contains(body, "<m:GetFolder>") && strings.Contains(body, `Id="msgfolderroot"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="root-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="inbox-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="sent-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetFolder>") && strings.Contains(body, `Id="calendar"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:CalendarFolder><t:FolderId Id="cal-root"/></t:CalendarFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="root-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetFolder>") && strings.Contains(body, `Id="contacts"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:ContactsFolder><t:FolderId Id="contacts-root"/></t:ContactsFolder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+  <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="root-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
+</m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetFolder>"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="root-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage></m:ResponseMessages>
+</m:GetFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindFolder"):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindFolderResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="4" IncludesLastItemInRange="true"><t:Folders>
+    <t:Folder><t:FolderId Id="inbox-id"/><t:ParentFolderId Id="root-id"/><t:DisplayName>Inbox</t:DisplayName><t:TotalCount>1</t:TotalCount><t:FolderClass>IPF.Note</t:FolderClass></t:Folder>
+    <t:Folder><t:FolderId Id="sent-id"/><t:ParentFolderId Id="root-id"/><t:DisplayName>Sent</t:DisplayName><t:TotalCount>1</t:TotalCount><t:FolderClass>IPF.Note</t:FolderClass></t:Folder>
+    <t:CalendarFolder><t:FolderId Id="cal-root"/><t:ParentFolderId Id="root-id"/><t:DisplayName>Calendar</t:DisplayName><t:TotalCount>2</t:TotalCount><t:FolderClass>IPF.Appointment</t:FolderClass></t:CalendarFolder>
+    <t:ContactsFolder><t:FolderId Id="contacts-root"/><t:ParentFolderId Id="root-id"/><t:DisplayName>Contacts</t:DisplayName><t:TotalCount>2</t:TotalCount><t:FolderClass>IPF.Contact</t:FolderClass></t:ContactsFolder>
+  </t:Folders></m:RootFolder>
+</m:FindFolderResponseMessage></m:ResponseMessages></m:FindFolderResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindItem") && strings.Contains(body, `Id="inbox-id"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="1" IncludesLastItemInRange="true"><t:Items>
+    <t:Message><t:ItemId Id="m-1"/><t:DateTimeReceived>2026-12-01T10:00:00Z</t:DateTimeReceived><t:Size>64</t:Size><t:InternetMessageId>&lt;m1@example.com&gt;</t:InternetMessageId><t:IsRead>true</t:IsRead></t:Message>
+  </t:Items></m:RootFolder>
+</m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindItem") && strings.Contains(body, `Id="sent-id"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="1" IncludesLastItemInRange="true"><t:Items>
+    <t:Message><t:ItemId Id="m-2"/><t:DateTimeReceived>2026-12-02T10:00:00Z</t:DateTimeReceived><t:Size>64</t:Size><t:InternetMessageId>&lt;m2@example.com&gt;</t:InternetMessageId><t:IsRead>true</t:IsRead></t:Message>
+  </t:Items></m:RootFolder>
+</m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindItem") && strings.Contains(body, `Id="cal-root"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="2" IncludesLastItemInRange="true"><t:Items>
+    <t:CalendarItem><t:ItemId Id="ev-1"/><t:UID>cal-uid-1</t:UID><t:Subject>E1</t:Subject><t:Size>100</t:Size><t:CalendarItemType>Single</t:CalendarItemType></t:CalendarItem>
+    <t:CalendarItem><t:ItemId Id="ev-2"/><t:UID>cal-uid-2</t:UID><t:Subject>E2</t:Subject><t:Size>100</t:Size><t:CalendarItemType>Single</t:CalendarItemType></t:CalendarItem>
+  </t:Items></m:RootFolder>
+</m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:FindItem") && strings.Contains(body, `Id="contacts-root"`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:FindItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success">
+  <m:RootFolder IndexedPagingOffset="2" IncludesLastItemInRange="true"><t:Items>
+    <t:Contact><t:ItemId Id="c-1"/><t:ItemClass>IPM.Contact</t:ItemClass><t:DisplayName>Ayşe Yılmaz</t:DisplayName></t:Contact>
+    <t:Contact><t:ItemId Id="c-2"/><t:ItemClass>IPM.Contact</t:ItemClass><t:DisplayName>Mehmet Kaya</t:DisplayName></t:Contact>
+  </t:Items></m:RootFolder>
+</m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetItem>") && strings.Contains(body, `Id="m-`):
+			var msgs strings.Builder
+			if strings.Contains(body, `Id="m-1"`) {
+				msgs.WriteString(`<m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="m-1"/><t:MimeContent>` + b64(raw1) + `</t:MimeContent><t:DateTimeReceived>2026-12-01T10:00:00Z</t:DateTimeReceived><t:InternetMessageId>&lt;m1@example.com&gt;</t:InternetMessageId><t:IsRead>true</t:IsRead></t:Message></m:Items></m:GetItemResponseMessage>`)
+			}
+			if strings.Contains(body, `Id="m-2"`) {
+				msgs.WriteString(`<m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="m-2"/><t:MimeContent>` + b64(raw2) + `</t:MimeContent><t:DateTimeReceived>2026-12-02T10:00:00Z</t:DateTimeReceived><t:InternetMessageId>&lt;m2@example.com&gt;</t:InternetMessageId><t:IsRead>true</t:IsRead></t:Message></m:Items></m:GetItemResponseMessage>`)
+			}
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>`+msgs.String()+`</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetItem>") && strings.Contains(body, `Id="ev-`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="ev-1"/><t:MimeContent>`+b64(ics1)+`</t:MimeContent><t:Subject>E1</t:Subject><t:UID>cal-uid-1</t:UID></t:CalendarItem></m:Items></m:GetItemResponseMessage>
+  <m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="ev-2"/><t:MimeContent>`+b64(ics2)+`</t:MimeContent><t:Subject>E2</t:Subject><t:UID>cal-uid-2</t:UID></t:CalendarItem></m:Items></m:GetItemResponseMessage>
+</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`)
+		case strings.Contains(body, "<m:GetItem>") && strings.Contains(body, `Id="c-`):
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetItemResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages>
+  <m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:Contact><t:ItemId Id="c-1"/><t:DisplayName>Ayşe Yılmaz</t:DisplayName><t:EmailAddresses><t:Entry Key="EmailAddress1">ayse@example.com</t:Entry></t:EmailAddresses></t:Contact></m:Items></m:GetItemResponseMessage>
+  <m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:Contact><t:ItemId Id="c-2"/><t:DisplayName>Mehmet Kaya</t:DisplayName><t:EmailAddresses><t:Entry Key="EmailAddress1">mehmet@example.com</t:Entry></t:EmailAddresses></t:Contact></m:Items></m:GetItemResponseMessage>
+</m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>`)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+
+	// Fake IMAP server that returns OVERQUOTA on APPEND and records selected folders.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen imap: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var (
+		imapMu          sync.Mutex
+		selectedFolders []string
+	)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				r := bufio.NewReader(c)
+				_, _ = io.WriteString(c, "* OK Ready\r\n")
+				for {
+					line, rErr := r.ReadString('\n')
+					if rErr != nil {
+						return
+					}
+					line = strings.TrimRight(line, "\r\n")
+					parts := strings.SplitN(line, " ", 3)
+					if len(parts) < 2 {
+						continue
+					}
+					tag, cmd := parts[0], strings.ToUpper(parts[1])
+					rest := ""
+					if len(parts) > 2 {
+						rest = parts[2]
+					}
+					switch cmd {
+					case "CAPABILITY":
+						_, _ = io.WriteString(c, "* CAPABILITY IMAP4rev1 LITERAL+\r\n"+tag+" OK CAPABILITY\r\n")
+					case "LOGIN":
+						_, _ = io.WriteString(c, tag+" OK LOGIN\r\n")
+					case "LIST":
+						_, _ = io.WriteString(c, "* LIST () \"/\" \"INBOX\"\r\n* LIST () \"/\" \"Sent\"\r\n"+tag+" OK LIST\r\n")
+					case "SELECT", "EXAMINE":
+						folder := strings.Trim(strings.TrimSpace(rest), "\"")
+						imapMu.Lock()
+						selectedFolders = append(selectedFolders, folder)
+						imapMu.Unlock()
+						_, _ = io.WriteString(c, "* 0 EXISTS\r\n"+tag+" OK SELECT\r\n")
+					case "APPEND":
+						openIdx := strings.LastIndex(line, "{")
+						closeIdx := strings.LastIndex(line, "}")
+						if openIdx >= 0 && closeIdx > openIdx {
+							sizeStr := strings.TrimSuffix(line[openIdx+1:closeIdx], "+")
+							n, _ := strconv.Atoi(sizeStr)
+							if !strings.HasSuffix(line[openIdx+1:closeIdx], "+") {
+								_, _ = io.WriteString(c, "+ Ready\r\n")
+							}
+							buf := make([]byte, n)
+							_, _ = io.ReadFull(r, buf)
+							_, _ = r.ReadString('\n')
+						}
+						_, _ = io.WriteString(c, tag+" NO [OVERQUOTA] Mailbox is full\r\n")
+					case "LOGOUT":
+						_, _ = io.WriteString(c, "* BYE\r\n"+tag+" OK LOGOUT\r\n")
+						return
+					default:
+						_, _ = io.WriteString(c, tag+" OK\r\n")
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	_, imapPortStr, _ := net.SplitHostPort(ln.Addr().String())
+	imapPort, _ := strconv.Atoi(imapPortStr)
+	ewsHost, ewsPort := h.ewsHostPort()
+	ewsPool, davPool := h.rootPools()
+
+	runner := NewImapsyncRunner(t.TempDir())
+	runner.Language = "en"
+	runner.EWSRootCAs = ewsPool
+	runner.DAVRootCAs = davPool
+
+	task := model.Task{
+		ID:                  606,
+		SourceAccount:       "ali@example.com",
+		SourcePassword:      "src-pass",
+		SourceServer:        ewsHost,
+		SourcePort:          ewsPort,
+		SourceTLSMode:       model.TLSModeEWS,
+		DestinationAccount:  "ali@example.com",
+		DestinationPassword: "dst-pass",
+		DestinationServer:   "127.0.0.1",
+		DestinationPort:     imapPort,
+		DestTLSMode:         model.TLSModeNone,
+		DestDAVURL:          h.davSrv.URL + "/dav/",
+		SyncMail:            true,
+		SyncCalendar:        true,
+		SyncContacts:        true,
+	}
+
+	res := runner.Run(context.Background(), task, "task_606.log", nil)
+	if res.Status != model.TaskStatusError || res.ErrorCategory != model.ErrorCategoryQuota {
+		t.Fatalf("expected TaskStatusError with ErrorCategoryQuota, got status=%s cat=%s detail=%q", res.Status, res.ErrorCategory, res.ErrorDetail)
+	}
+	if res.CalendarEventsCopied != 2 || res.ContactsCopied != 2 {
+		t.Fatalf("expected calendar=2 and contacts=2 to succeed after mail OVERQUOTA, got cal=%d contacts=%d", res.CalendarEventsCopied, res.ContactsCopied)
+	}
+
+	imapMu.Lock()
+	selectedCopy := append([]string(nil), selectedFolders...)
+	imapMu.Unlock()
+	for _, f := range selectedCopy {
+		if strings.EqualFold(f, "Sent") {
+			t.Fatalf("expected folder 2 (Sent) NOT to be processed after OVERQUOTA in INBOX, selected=%v", selectedCopy)
+		}
+	}
+
+	stepMap := make(map[string]model.TaskStep, len(res.Steps))
+	for _, s := range res.Steps {
+		stepMap[s.Key] = s
+	}
+	if stepMap["sync_mail"].Status != "failed" {
+		t.Fatalf("expected sync_mail failed, got %s", stepMap["sync_mail"].Status)
+	}
+	if stepMap["sync_calendar"].Status != "completed" || stepMap["sync_contacts"].Status != "completed" {
+		t.Fatalf("expected calendar and contacts completed, got cal=%s contacts=%s", stepMap["sync_calendar"].Status, stepMap["sync_contacts"].Status)
 	}
 }

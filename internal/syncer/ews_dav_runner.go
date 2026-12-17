@@ -56,15 +56,36 @@ func (o stageOutcome) fatalDetail() string {
 }
 
 type stageErrTracker struct {
-	lang      string
-	count     atomic.Int64
-	mu        sync.Mutex
-	firstErr  error
-	firstText string
-	errCat    model.SyncErrorCategory
-	aborted   bool
-	fatalErr  error
-	fatalText string
+	lang         string
+	maxErrors    int64
+	count        atomic.Int64
+	stageStopped atomic.Bool
+	mu           sync.Mutex
+	firstErr     error
+	firstText    string
+	errCat       model.SyncErrorCategory
+	aborted      bool
+	fatalErr     error
+	fatalText    string
+}
+
+func (t *stageErrTracker) errorLimit() int64 {
+	if t.maxErrors > 0 {
+		return t.maxErrors
+	}
+	return davMaxItemErrors
+}
+
+func (t *stageErrTracker) stopStage() {
+	t.stageStopped.Store(true)
+}
+
+func (t *stageErrTracker) isStageStopped() bool {
+	return t.stageStopped.Load()
+}
+
+func (t *stageErrTracker) exceeded() bool {
+	return t.count.Load() > t.errorLimit()
 }
 
 func (t *stageErrTracker) record(err error, msg string, countDelta int64) bool {
@@ -99,7 +120,7 @@ func (t *stageErrTracker) record(err error, msg string, countDelta int64) bool {
 	t.mu.Unlock()
 
 	if countDelta > 0 {
-		return t.count.Add(countDelta) > davMaxItemErrors
+		return t.count.Add(countDelta) > t.errorLimit()
 	}
 	return false
 }
@@ -131,14 +152,16 @@ func (t *stageErrTracker) toOutcome(base stageOutcome, copied int) stageOutcome 
 }
 
 func isAuthFatalError(err error, msg, lang string) bool {
-	if err != nil && (errors.Is(err, ews.ErrAuthFailed) || errors.Is(err, dav.ErrAuthFailed)) {
-		return true
-	}
-	if msg != "" || err != nil {
-		cat, _, _ := ClassifyErrorWithLang(msg, err, lang)
-		if cat == model.ErrorCategoryAuth {
+	if err != nil {
+		if errors.Is(err, ews.ErrAuthFailed) || errors.Is(err, dav.ErrAuthFailed) {
 			return true
 		}
+		cat, _, _ := ClassifyErrorWithLang("", err, lang)
+		return cat == model.ErrorCategoryAuth
+	}
+	if msg != "" {
+		cat, _, _ := ClassifyErrorWithLang(msg, nil, lang)
+		return cat == model.ErrorCategoryAuth
 	}
 	return false
 }
@@ -155,9 +178,32 @@ func classifyEWSSyncError(err error, msg, lang string) model.SyncErrorCategory {
 		case errors.Is(err, dav.ErrForbidden):
 			return model.ErrorCategorySystem
 		}
+		cat, _, _ := ClassifyErrorWithLang("", err, lang)
+		if cat != model.ErrorCategoryUnknown {
+			return cat
+		}
 	}
-	cat, _, _ := ClassifyErrorWithLang(msg, err, lang)
-	return cat
+	if msg != "" {
+		cat, _, _ := ClassifyErrorWithLang(msg, nil, lang)
+		if err != nil && cat == model.ErrorCategoryAuth {
+			return model.ErrorCategoryUnknown
+		}
+		return cat
+	}
+	return model.ErrorCategoryUnknown
+}
+
+func davCollectionName(displayName, path string, isDefault bool) string {
+	if !isDefault {
+		if strings.TrimSpace(path) != "" {
+			return path
+		}
+		return displayName
+	}
+	if strings.TrimSpace(displayName) != "" {
+		return displayName
+	}
+	return path
 }
 
 func errorCategoryPriority(cat model.SyncErrorCategory) int {
@@ -244,7 +290,7 @@ func runEWSCalendarStage(
 	foldersDoneBase int,
 ) stageOutcome {
 	out := stageOutcome{key: "sync_calendar", name: "calendar"}
-	tracker := &stageErrTracker{lang: sess.lang}
+	tracker := &stageErrTracker{lang: sess.lang, maxErrors: davMaxItemErrors}
 
 	if scanErr != nil {
 		tracker.record(scanErr, "Host1 EWS ListCalendarFolders failed: "+scanErr.Error(), 1)
@@ -268,10 +314,7 @@ func runEWSCalendarStage(
 			return out
 		}
 
-		folderName := folder.DisplayName
-		if strings.TrimSpace(folderName) == "" {
-			folderName = folder.Path
-		}
+		folderName := davCollectionName(folder.DisplayName, folder.Path, folder.IsDefault)
 		label := formatStageFolderLabel(sess.lang, "calendar", folderName)
 		sess.updateProgress("sync_calendar", label, foldersDoneBase+idx)
 
@@ -383,9 +426,13 @@ func runEWSCalendarStage(
 							return
 						}
 						if ev.Err != nil || len(ev.RawICS) == 0 {
-							sess.logf("WARN: skipping unreadable calendar event %q in [%s]: %v", ev.Subject, folderName, ev.Err)
+							itemErr := ev.Err
+							if itemErr == nil {
+								itemErr = errors.New("empty ICS payload")
+							}
+							sess.logf("WARN: skipping unreadable calendar event %q in [%s]: %v", ev.Subject, folderName, itemErr)
 							sess.overallDone.Add(1)
-							if tracker.record(ev.Err, fmt.Sprintf("calendar event [%s]: %v", folderName, ev.Err), 1) {
+							if tracker.record(itemErr, fmt.Sprintf("calendar event [%s]: %v", folderName, itemErr), 1) {
 								cancelStage()
 								return
 							}
@@ -432,7 +479,7 @@ func runEWSCalendarStage(
 			out.copied = int(copiedAtomic.Load())
 			return out
 		}
-		if tracker.isAborted() || tracker.count.Load() > davMaxItemErrors {
+		if tracker.isAborted() || tracker.isStageStopped() || tracker.exceeded() {
 			return tracker.toOutcome(out, int(copiedAtomic.Load()))
 		}
 	}
@@ -454,7 +501,7 @@ func runEWSContactsStage(
 	foldersDoneBase int,
 ) stageOutcome {
 	out := stageOutcome{key: "sync_contacts", name: "contacts"}
-	tracker := &stageErrTracker{lang: sess.lang}
+	tracker := &stageErrTracker{lang: sess.lang, maxErrors: davMaxItemErrors}
 
 	if scanErr != nil {
 		tracker.record(scanErr, "Host1 EWS ListContactFolders failed: "+scanErr.Error(), 1)
@@ -478,10 +525,7 @@ func runEWSContactsStage(
 			return out
 		}
 
-		folderName := folder.DisplayName
-		if strings.TrimSpace(folderName) == "" {
-			folderName = folder.Path
-		}
+		folderName := davCollectionName(folder.DisplayName, folder.Path, folder.IsDefault)
 		label := formatStageFolderLabel(sess.lang, "contacts", folderName)
 		sess.updateProgress("sync_contacts", label, foldersDoneBase+idx)
 
@@ -582,9 +626,13 @@ func runEWSContactsStage(
 							continue
 						}
 						if card.Err != nil || len(card.RawVCard) == 0 {
-							sess.logf("WARN: skipping unreadable contact %q in [%s]: %v", card.DisplayName, folderName, card.Err)
+							itemErr := card.Err
+							if itemErr == nil {
+								itemErr = errors.New("empty vCard payload")
+							}
+							sess.logf("WARN: skipping unreadable contact %q in [%s]: %v", card.DisplayName, folderName, itemErr)
 							sess.overallDone.Add(1)
-							if tracker.record(card.Err, fmt.Sprintf("contact [%s]: %v", folderName, card.Err), 1) {
+							if tracker.record(itemErr, fmt.Sprintf("contact [%s]: %v", folderName, itemErr), 1) {
 								cancelStage()
 								return
 							}
@@ -631,7 +679,7 @@ func runEWSContactsStage(
 			out.copied = int(copiedAtomic.Load())
 			return out
 		}
-		if tracker.isAborted() || tracker.count.Load() > davMaxItemErrors {
+		if tracker.isAborted() || tracker.isStageStopped() || tracker.exceeded() {
 			return tracker.toOutcome(out, int(copiedAtomic.Load()))
 		}
 	}

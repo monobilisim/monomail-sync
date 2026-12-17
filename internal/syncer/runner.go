@@ -278,28 +278,36 @@ func (r *ImapsyncRunner) Run(ctx context.Context, task model.Task, logBasename s
 		}
 	}
 
+	failEWSSetup := func(err error) SyncResult {
+		cat, detail, hint := ClassifyErrorWithLang(err.Error(), err, lang)
+		steps := FinalizeSteps(NewInitialStepsForScope(lang, task.SyncMail, task.SyncCalendar, task.SyncContacts), model.TaskStatusError, detail, lang)
+		if onProgress != nil {
+			onProgress(model.TaskProgress{TaskID: task.ID, Phase: model.TaskPhaseFailed, Steps: steps})
+		}
+		return SyncResult{
+			Status:        model.TaskStatusError,
+			Phase:         model.TaskPhaseFailed,
+			LogFile:       safeLog,
+			ErrorCategory: cat,
+			ErrorDetail:   detail,
+			ErrorHint:     hint,
+			Steps:         steps,
+		}
+	}
+
 	if err := ValidateTaskInputs(task); err != nil {
 		if task.SourceTLSMode == model.TLSModeEWS {
-			cat, detail, hint := ClassifyErrorWithLang(err.Error(), err, lang)
-			steps := FinalizeSteps(NewInitialStepsForScope(lang, task.SyncMail, task.SyncCalendar, task.SyncContacts), model.TaskStatusError, detail, lang)
-			if onProgress != nil {
-				onProgress(model.TaskProgress{TaskID: task.ID, Phase: model.TaskPhaseFailed, Steps: steps})
-			}
-			return SyncResult{
-				Status:        model.TaskStatusError,
-				Phase:         model.TaskPhaseFailed,
-				LogFile:       safeLog,
-				ErrorCategory: cat,
-				ErrorDetail:   detail,
-				ErrorHint:     hint,
-				Steps:         steps,
-			}
+			return failEWSSetup(err)
 		}
 		return failResult(err, err.Error())
 	}
 
 	if err := os.MkdirAll(logDir, 0750); err != nil {
-		return failResult(fmt.Errorf("create logdir: %w", err), "")
+		dirErr := fmt.Errorf("create logdir: %w", err)
+		if task.SourceTLSMode == model.TLSModeEWS {
+			return failEWSSetup(dirErr)
+		}
+		return failResult(dirErr, "")
 	}
 
 	if task.SourceTLSMode == model.TLSModeEWS {
