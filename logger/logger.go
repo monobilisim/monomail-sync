@@ -13,11 +13,10 @@ import (
 )
 
 var Log = logrus.New()
-var log = Log
 
 func SetupLogger() {
 	logDir := "./logs"
-	if err := os.MkdirAll(logDir, 0755); err != nil {
+	if err := os.MkdirAll(logDir, 0750); err != nil {
 		Log.Warnf("Failed to create log directory: %v", err)
 	}
 
@@ -32,9 +31,8 @@ func SetupLogger() {
 	})
 
 	Log.SetOutput(multiWriter)
-
 	Log.SetFormatter(&logrus.TextFormatter{
-		ForceColors:     true,
+		DisableColors:   true,
 		FullTimestamp:   true,
 		TimestampFormat: "2006-01-02 15:04:05",
 		CallerPrettyfier: func(f *runtime.Frame) (string, string) {
@@ -43,7 +41,6 @@ func SetupLogger() {
 			return "", "[" + filename + ":" + strconv.Itoa(f.Line) + "]"
 		},
 	})
-
 	Log.SetReportCaller(true)
 	Log.SetLevel(logrus.InfoLevel)
 }

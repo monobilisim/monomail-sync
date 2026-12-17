@@ -1,1346 +1,414 @@
 <!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Monomail-Sync</title>
-    <link rel="stylesheet" href="/static/css/styles.css" />
-    <script src="/static/js/tailwind.js"></script>
-    <script
-      src="/static/js/htmx.min.js"
-      integrity="sha384-xcuj3WpfgjlKF+FXhSQFQ0ZNr39ln+hwjN3npfM9VBnUskLolQAcN80McRIVOPuO"
-      crossorigin="anonymous"
-    ></script>
+<html lang="{{.Lang}}">
+<head>
+  <title>{{t .T "index.title"}}</title>
+  {{template "layout_head_meta" .}}
+  <script src="/static/js/workspace.js" defer></script>
+</head>
+<body>
+  {{template "layout_navbar" .}}
+  {{template "layout_domain_banner" .}}
 
-    <script defer src="/static/js/cdn.min.js"></script>
-    <style>
-      .hide {
-        display: none;
-      }
+  <main class="container">
+    {{template "layout_alerts" .}}
 
-      body {
-        overflow-x: hidden;
-      }
-
-      #error-notification {
-        transition: all 0.3s ease-in-out;
-      }
-
-      #error-notification.slide-out {
-        transform: translateX(110%);
-      }
-    </style>
-  </head>
-
-  <body x-data="data">
-    <!-- Header -->
-    <!-- <h1 class="text-4xl font-semibold text-center my-4">imapsync-web</h1> -->
-    <div class="navbar bg-backgroundSecondary">
-      <div class="navbar-start font-semibold">
-        <a class="navbar-item">monomail-sync</a>
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">{{t .T "layout_nav.workspace"}}</h1>
+        <p class="page-subtitle">{{t .T "index.subtitle"}}</p>
       </div>
-      <div class="navbar-end m-0 p-0">
-        {{ template "darkmode.html" . }}
-
-        <a
-          class="navbar-item m-0"
-          href="https://www.github.com/monobilisim/imapsync-web"
-          target="_blank"
-        >
-          <svg
-            class="h-7 w-7"
-            fill="currentColor"
-            stroke="currentColor"
-            viewBox="0 0 64 64"
-            xmlns="http://www.w3.org/2000/svg"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="1.5"
-              d="M32 6C17.641 6 6 17.641 6 32c0 12.277 8.512 22.56 19.955 25.286-.592-.141-1.179-.299-1.755-.479V50.85c0 0-.975.325-2.275.325-3.637 0-5.148-3.245-5.525-4.875-.229-.993-.827-1.934-1.469-2.509-.767-.684-1.126-.686-1.131-.92-.01-.491.658-.471.975-.471 1.625 0 2.857 1.729 3.429 2.623 1.417 2.207 2.938 2.577 3.721 2.577.975 0 1.817-.146 2.397-.426.268-1.888 1.108-3.57 2.478-4.774-6.097-1.219-10.4-4.716-10.4-10.4 0-2.928 1.175-5.619 3.133-7.792C19.333 23.641 19 22.494 19 20.625c0-1.235.086-2.751.65-4.225 0 0 3.708.026 7.205 3.338C28.469 19.268 30.196 19 32 19s3.531.268 5.145.738c3.497-3.312 7.205-3.338 7.205-3.338.567 1.474.65 2.99.65 4.225 0 2.015-.268 3.19-.432 3.697C46.466 26.475 47.6 29.124 47.6 32c0 5.684-4.303 9.181-10.4 10.4 1.628 1.43 2.6 3.513 2.6 5.85v8.557c-.576.181-1.162.338-1.755.479C49.488 54.56 58 44.277 58 32 58 17.641 46.359 6 32 6zM33.813 57.93C33.214 57.972 32.61 58 32 58 32.61 58 33.213 57.971 33.813 57.93zM37.786 57.346c-1.164.265-2.357.451-3.575.554C35.429 57.797 36.622 57.61 37.786 57.346zM32 58c-.61 0-1.214-.028-1.813-.07C30.787 57.971 31.39 58 32 58zM29.788 57.9c-1.217-.103-2.411-.289-3.574-.554C27.378 57.61 28.571 57.797 29.788 57.9z"
-            ></path>
-          </svg>
-        </a>
+      <div class="sse-status" id="sse-indicator" aria-live="polite">
+        <span class="badge" id="sse-badge">{{t .T "index.sse_reconnecting"}}</span>
       </div>
     </div>
 
-    <!-- Dashboard Stats -->
-    <div class="container px-4 mt-4">
-        <div class="flex justify-end">
-            <div class="grid grid-cols-5 gap-4 w-full max-w-4xl">
-                <a href="/admin" class="bg-backgroundSecondary border border-border rounded-lg p-3 text-center cursor-pointer hover:border-gray-400 transition-colors">
-                    <div class="text-gray-500 text-xs">Total</div>
-                    <div class="text-2xl font-bold" id="stat-total">0</div>
-                </a>
-                <a href="/admin" class="bg-backgroundSecondary border border-border rounded-lg p-3 text-center cursor-pointer hover:border-green-500 transition-colors">
-                    <div class="text-gray-500 text-xs">Completed</div>
-                    <div class="text-2xl font-bold text-success" id="stat-completed">0</div>
-                </a>
-                <a href="/admin" class="bg-backgroundSecondary border border-border rounded-lg p-3 text-center cursor-pointer hover:border-red-500 transition-colors">
-                    <div class="text-gray-500 text-xs">Failed</div>
-                    <div class="text-2xl font-bold text-error" id="stat-failed">0</div>
-                </a>
-                <a href="/admin" class="bg-backgroundSecondary border border-border rounded-lg p-3 text-center cursor-pointer hover:border-yellow-500 transition-colors">
-                    <div class="text-gray-500 text-xs">In Progress</div>
-                    <div class="text-2xl font-bold text-warning" id="stat-in-progress">0</div>
-                </a>
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-3 text-center">
-                    <div class="text-gray-500 text-xs">Success</div>
-                    <div class="text-2xl font-bold text-info" id="stat-success-rate">0%</div>
+    <!-- KPI Strip -->
+    <section class="kpi-grid" aria-label="Task summary">
+      <button type="button" class="kpi-card is-selected" data-kpi-filter="">
+        <span class="kpi-label">{{t .T "index.kpi_total"}}</span>
+        <span class="kpi-value" id="kpi-total">0</span>
+      </button>
+      <button type="button" class="kpi-card" data-kpi-filter="In Progress">
+        <span class="kpi-label">{{t .T "index.kpi_in_progress"}}</span>
+        <span class="kpi-value kpi-value--accent" id="kpi-in-progress">0</span>
+      </button>
+      <button type="button" class="kpi-card" data-kpi-filter="Done">
+        <span class="kpi-label">{{t .T "index.kpi_completed"}}</span>
+        <span class="kpi-value kpi-value--success" id="kpi-completed">0</span>
+      </button>
+      <button type="button" class="kpi-card" data-kpi-filter="Error">
+        <span class="kpi-label">{{t .T "index.kpi_failed"}}</span>
+        <span class="kpi-value kpi-value--danger" id="kpi-failed">0</span>
+      </button>
+      <div class="kpi-card kpi-card--static">
+        <span class="kpi-label">{{t .T "index.kpi_success_rate"}}</span>
+        <span class="kpi-value" id="kpi-success-rate">0%</span>
+      </div>
+    </section>
+
+    <!-- Operation Card -->
+    <section class="card">
+      <div class="tabs-bar" role="tablist">
+        <button type="button" role="tab" aria-selected="true" class="tab-btn is-active" id="tab-btn-single" data-tab="single">{{t .T "index.tab_single"}}</button>
+        <button type="button" role="tab" aria-selected="false" class="tab-btn" id="tab-btn-bulk" data-tab="bulk">{{t .T "index.tab_bulk"}}</button>
+      </div>
+
+      <!-- Tab 1: Single Account Sync -->
+      <div class="card-body" id="panel-single" role="tabpanel" aria-labelledby="tab-btn-single">
+        <form id="single-sync-form">
+          <div class="grid-2">
+            <div class="section-box">
+              <h2 class="section-box-title">{{t .T "index.source_details"}}</h2>
+              <div class="form-row">
+                <label for="single-src-account" class="form-label">{{t .T "index.account_name"}}</label>
+                <div class="input-with-suffix">
+                  <input id="single-src-account" type="text" class="input" autocomplete="off" required>
+                  <span id="single-src-suffix" class="suffix-badge{{if or (not .ActiveDomain) (eq .ActiveDomain.SourceDomainSuffix "")}} hidden{{end}}">
+                    {{if .ActiveDomain}}{{.ActiveDomain.SourceDomainSuffix}}{{end}}
+                  </span>
                 </div>
+              </div>
+              <div class="form-row">
+                <label for="single-src-password" class="form-label">{{t .T "index.password"}}</label>
+                <input id="single-src-password" type="password" class="input" autocomplete="off" required>
+              </div>
             </div>
-        </div>
-    </div>
 
-    <!-- imap sync form -->
-    <form
-      hx-post="/api/validate"
-      hx-target="#error-notification"
-      hx-swap="outerHTML"
-      class="container p-4 mx-auto flex gap-4 mt-4"
-      id="credentials_form"
-    >
-      <!-- Source details -->
-      <div
-        class="w-1/2 rounded-xl border border-border bg-backgroundSecondary rounded-lg p-4 shadow-md"
-      >
-        <h2 class="text-2xl font-semibold mb-4">
-          {{index .Text "source_details"}}
-        </h2>
-        <div class="grid gap-4 form-group">
-          <div>
-            <label for="source_provider" class="block font-semibold"
-              >Provider</label
-            >
-            <select id="source_provider" class="select select-bordered w-full max-w-full" x-model="source_provider" @change="updateSourceFromProvider()">
-              <option value="Custom">Custom</option>
-              <option value="Gmail">Gmail</option>
-              <option value="Google Workspace">Google Workspace</option>
-              <option value="Outlook">Outlook</option>
-              <option value="Yahoo">Yahoo</option>
-              <option value="Yandex">Yandex</option>
-              <option value="Zoho Mail">Zoho Mail</option>
-              <option value="iCloud">iCloud</option>
-              <option value="GMX">GMX</option>
-              <option value="ProtonMail">ProtonMail</option>
-            </select>
-          </div>
-          <div class="form-field">
-            <label for="source_server" class="block font-semibold"
-              >{{index .Text "server"}}</label
-            >
-            <input
-              type="text"
-              x-model="source_server"
-              id="source_server"
-              name="source_server"
-              placeholder="imap.example.com:993"
-              class="input max-w-full input-solid"
-              value="{{.SourceDetails.Server}}"
-            />
-          </div>
-          <div>
-            <label for="source_account" class="block font-semibold"
-              >{{index .Text "account"}}</label
-            >
-            <div class="flex gap-2">
-              <input type="text" id="source_account" name="source_account" 
-                placeholder="user@example.com" class="input max-w-full flex-1" />
-              <button type="button" @click="showBulkModal = true" class="btn btn-secondary" title="Bulk Import">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-                </svg>
-              </button>
+            <div class="section-box">
+              <h2 class="section-box-title">{{t .T "index.destination_details"}}</h2>
+              <div class="form-row">
+                <label for="single-dst-account" class="form-label">{{t .T "index.account_name"}}</label>
+                <div class="input-with-suffix">
+                  <input id="single-dst-account" type="text" class="input" autocomplete="off" required>
+                  <span id="single-dst-suffix" class="suffix-badge{{if or (not .ActiveDomain) (eq .ActiveDomain.DestDomainSuffix "")}} hidden{{end}}">
+                    {{if .ActiveDomain}}{{.ActiveDomain.DestDomainSuffix}}{{end}}
+                  </span>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="single-dst-password" class="form-label">{{t .T "index.password"}}</label>
+                <input id="single-dst-password" type="password" class="input" autocomplete="off" required>
+              </div>
             </div>
           </div>
-          <div>
-            <label for="source_password" class="block font-semibold"
-              >{{index .Text "password"}}</label
-            >
-            <input
-              type="password"
-              id="source_password"
-              name="source_password"
-              placeholder="Source Password"
-              class="input max-w-full"
-              value=""
-            />
-          </div>
-          <div class="flex items-center gap-2">
-            <input type="checkbox" id="source_use_tls" name="source_use_tls" class="checkbox" x-model="source_use_tls">
-            <label for="source_use_tls">Use TLS/SSL</label>
-          </div>
-        </div>
-      </div>
-      <!-- Destination details -->
-      <div
-        class="w-1/2 rounded-xl border border-border bg-backgroundSecondary rounded-lg p-4 shadow-md"
-      >
-        <h2 class="text-2xl font-semibold mb-4">
-          {{index .Text "destination_details"}}
-        </h2>
-        <div class="grid gap-4 form-group">
-          <div>
-            <label for="destination_provider" class="block font-semibold"
-              >Provider</label
-            >
-            <select id="destination_provider" class="select select-bordered w-full max-w-full" x-model="destination_provider" @change="updateDestinationFromProvider()">
-              <option value="Custom">Custom</option>
-              <option value="Gmail">Gmail</option>
-              <option value="Google Workspace">Google Workspace</option>
-              <option value="Outlook">Outlook</option>
-              <option value="Yahoo">Yahoo</option>
-              <option value="Yandex">Yandex</option>
-              <option value="Zoho Mail">Zoho Mail</option>
-              <option value="iCloud">iCloud</option>
-              <option value="GMX">GMX</option>
-              <option value="ProtonMail">ProtonMail</option>
-            </select>
-          </div>
-          <div class="form-field">
-            <label for="destination_server" class="block font-semibold"
-              >{{index .Text "server"}}</label
-            >
-            <input
-              type="text"
-              x-model="destination_server"
-              id="destination_server"
-              name="destination_server"
-              placeholder="imap.example.com:993"
-              class="input max-w-full input-solid"
-              value="{{.DestinationDetails.Server}}"
-            />
-          </div>
-          <div>
-            <label for="destination_account" class="block font-semibold"
-              >{{index .Text "account"}}</label
-            >
-            <input type="text" id="destination_account" name="destination_account" 
-              placeholder="user@example.com" class="input max-w-full" />
-          </div>
-          <div>
-            <label for="destination_password" class="block font-semibold"
-              >{{index .Text "password"}}</label
-            >
-            <input
-              type="password"
-              id="destination_password"
-              name="destination_password"
-              placeholder="Destination Password"
-              class="input max-w-full"
-              value=""
-            />
-          </div>
-          <div class="flex items-center gap-2">
-            <input type="checkbox" id="destination_use_tls" name="destination_use_tls" class="checkbox" x-model="destination_use_tls">
-            <label for="destination_use_tls">Use TLS/SSL</label>
-          </div>
-        </div>
-      </div>
-    </form>
 
-    <div
-      class="modal w-screen"
-      id="detailsmodal"
-      :class="model_open ? 'visible opacity-100' : '' "
-    >
-      {{ template "log_window.html"}}
-    </div>
+          <p class="form-hint mt-sm">{{t .T "index.suffix_hint"}}</p>
 
-    <div class="container px-4 mt-4 mx-auto" x-show="syncMessage" x-cloak x-transition>
-      <div class="alert alert-success">
-        <svg class="h-5 w-5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-        </svg>
-        <span class="font-medium" x-text="syncMessage"></span>
-      </div>
-    </div>
+          <details class="override-details" id="single-override-details">
+            <summary class="override-summary">{{t .T "index.override_servers"}}</summary>
+            <div class="override-body grid-2 mt-sm">
+              <div class="form-row">
+                <label for="single-src-server" class="form-label">{{t .T "index.source_label"}} - {{t .T "index.server"}}</label>
+                <div class="form-row-inline">
+                  <input id="single-src-server" type="text" class="input" placeholder="imap.source.com">
+                  <input id="single-src-port" type="number" min="1" max="65535" class="input" placeholder="993" aria-label="{{t .T "index.port"}}">
+                </div>
+                <label for="single-src-tls" class="form-label">{{t .T "index.tls_mode"}}</label>
+                <select id="single-src-tls" class="select">
+                  <option value="">{{t .T "layout_nav.active_domain_label"}}</option>
+                  <option value="tls">{{t .T "common.tls_mode_tls"}}</option>
+                  <option value="starttls">{{t .T "common.tls_mode_starttls"}}</option>
+                  <option value="none">{{t .T "common.tls_mode_none"}}</option>
+                </select>
+                <div id="single-src-tls-warn" class="alert alert-warning hidden">{{t .T "common.tls_none_warning"}}</div>
+                <label class="checkbox-label">
+                  <input id="single-src-skip-tls" type="checkbox">
+                  <span>{{t .T "index.skip_tls"}}</span>
+                </label>
+              </div>
 
-    <!-- Validation Status Panel -->
-    <div class="container px-4 mt-4 mx-auto" x-show="validation.visible" x-cloak>
-      <div class="w-full bg-backgroundSecondary p-4 shadow-md border border-border rounded-lg space-y-2">
-        <!-- Source Step -->
-        <div class="flex items-center gap-3 p-3 rounded-lg border transition-all duration-300"
-          :class="validation.source.status === 'loading' ? 'border-blue-400 bg-blue-500/10' :
-                  validation.source.status === 'success' ? 'border-green-400 bg-green-500/10' :
-                  validation.source.status === 'error' ? 'border-red-400 bg-red-500/10' : 'border-border'">
-          <div x-show="validation.source.status === 'loading'" class="animate-spin h-5 w-5 border-2 border-blue-500 border-t-transparent rounded-full flex-shrink-0"></div>
-          <svg x-show="validation.source.status === 'success'" class="h-5 w-5 text-green-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-          </svg>
-          <svg x-show="validation.source.status === 'error'" class="h-5 w-5 text-red-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-          </svg>
-          <div x-show="validation.source.status === 'idle' || validation.source.status === 'skipped'" class="h-5 w-5 border-2 border-gray-400 rounded-full flex-shrink-0"></div>
-          <span class="font-medium" x-text="validation.source.message"
-            :class="validation.source.status === 'loading' ? 'text-blue-500' :
-                    validation.source.status === 'success' ? 'text-green-500' :
-                    validation.source.status === 'error' ? 'text-red-500' : 'text-gray-400'"></span>
-        </div>
-        <!-- Destination Step -->
-        <div class="flex items-center gap-3 p-3 rounded-lg border transition-all duration-300"
-          :class="validation.destination.status === 'loading' ? 'border-blue-400 bg-blue-500/10' :
-                  validation.destination.status === 'success' ? 'border-green-400 bg-green-500/10' :
-                  validation.destination.status === 'error' ? 'border-red-400 bg-red-500/10' : 'border-border'">
-          <div x-show="validation.destination.status === 'loading'" class="animate-spin h-5 w-5 border-2 border-blue-500 border-t-transparent rounded-full flex-shrink-0"></div>
-          <svg x-show="validation.destination.status === 'success'" class="h-5 w-5 text-green-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-          </svg>
-          <svg x-show="validation.destination.status === 'error'" class="h-5 w-5 text-red-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-          </svg>
-          <div x-show="validation.destination.status === 'idle' || validation.destination.status === 'skipped'" class="h-5 w-5 border-2 border-gray-400 rounded-full flex-shrink-0"></div>
-          <span class="font-medium" x-text="validation.destination.message"
-            :class="validation.destination.status === 'loading' ? 'text-blue-500' :
-                    validation.destination.status === 'success' ? 'text-green-500' :
-                    validation.destination.status === 'error' ? 'text-red-500' : 'text-gray-400'"></span>
-        </div>
-        <div class="flex items-center gap-3 p-3 rounded-lg border transition-all duration-300" x-show="validation.stats.status !== 'idle'"
-          :class="validation.stats.status === 'loading' ? 'border-blue-400 bg-blue-500/10' :
-                  validation.stats.status === 'success' ? 'border-green-400 bg-green-500/10' :
-                  validation.stats.status === 'error' ? 'border-red-400 bg-red-500/10' : 'border-border'">
-          <div x-show="validation.stats.status === 'loading'" class="animate-spin h-5 w-5 border-2 border-blue-500 border-t-transparent rounded-full flex-shrink-0"></div>
-          <svg x-show="validation.stats.status === 'success'" class="h-5 w-5 text-green-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path>
-          </svg>
-          <svg x-show="validation.stats.status === 'error'" class="h-5 w-5 text-red-500 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-          </svg>
-          <span class="font-medium" x-text="validation.stats.message"
-            :class="validation.stats.status === 'loading' ? 'text-blue-500' :
-                    validation.stats.status === 'success' ? 'text-green-500' :
-                    validation.stats.status === 'error' ? 'text-red-500' : 'text-gray-400'"></span>
-        </div>
-      </div>
-    </div>
+              <div class="form-row">
+                <label for="single-dst-server" class="form-label">{{t .T "index.dest_label"}} - {{t .T "index.server"}}</label>
+                <div class="form-row-inline">
+                  <input id="single-dst-server" type="text" class="input" placeholder="imap.dest.com">
+                  <input id="single-dst-port" type="number" min="1" max="65535" class="input" placeholder="993" aria-label="{{t .T "index.port"}}">
+                </div>
+                <label for="single-dst-tls" class="form-label">{{t .T "index.tls_mode"}}</label>
+                <select id="single-dst-tls" class="select">
+                  <option value="">{{t .T "layout_nav.active_domain_label"}}</option>
+                  <option value="tls">{{t .T "common.tls_mode_tls"}}</option>
+                  <option value="starttls">{{t .T "common.tls_mode_starttls"}}</option>
+                  <option value="none">{{t .T "common.tls_mode_none"}}</option>
+                </select>
+                <div id="single-dst-tls-warn" class="alert alert-warning hidden">{{t .T "common.tls_none_warning"}}</div>
+                <label class="checkbox-label">
+                  <input id="single-dst-skip-tls" type="checkbox">
+                  <span>{{t .T "index.skip_tls"}}</span>
+                </label>
+              </div>
+            </div>
+          </details>
 
-    <div class="container px-4 mt-4 mx-auto" x-show="mailboxComparison" x-cloak>
-      <div class="w-full bg-backgroundSecondary p-4 shadow-md border border-border rounded-lg overflow-x-auto">
-        <table class="table table-compact w-full">
-          <thead>
-            <tr>
-              <th>{{index .Validation "folder"}}</th>
-              <th class="text-right">{{index .Validation "source_count"}}</th>
-              <th class="text-right">{{index .Validation "source_size"}}</th>
-              <th class="text-right">{{index .Validation "dest_count"}}</th>
-              <th class="text-right">{{index .Validation "dest_size"}}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <template x-for="row in mailboxComparison?.rows || []" :key="row.name">
-              <tr>
-                <td class="font-mono text-sm" x-text="row.name"></td>
-                <td class="text-right" x-text="row.src_messages"></td>
-                <td class="text-right" x-text="row.src_size.toFixed(2) + ' MB'"></td>
-                <td class="text-right" x-text="row.dst_messages"></td>
-                <td class="text-right" x-text="row.dst_size.toFixed(2) + ' MB'"></td>
-              </tr>
-            </template>
-          </tbody>
-          <tfoot>
-            <tr class="font-bold border-t-2 border-border">
-              <td>{{index .Validation "total"}}</td>
-              <td class="text-right" x-text="mailboxComparison?.source_total_messages || 0"></td>
-              <td class="text-right" x-text="(mailboxComparison?.source_total_size || 0).toFixed(2) + ' MB'"></td>
-              <td class="text-right" x-text="mailboxComparison?.dest_total_messages || 0"></td>
-              <td class="text-right" x-text="(mailboxComparison?.dest_total_size || 0).toFixed(2) + ' MB'"></td>
-            </tr>
-          </tfoot>
-        </table>
-      </div>
-    </div>
+          <div class="btn-row mt-md">
+            <button type="button" id="single-validate-btn" class="btn btn-primary">{{t .T "index.validate"}}</button>
+            <button type="submit" id="single-sync-btn" class="btn btn-success">{{t .T "index.sync"}}</button>
+            <button type="button" id="single-reset-btn" class="btn">{{t .T "index.reset_form"}}</button>
+          </div>
+        </form>
 
-    <!-- Log output -->
-    <div class="container mx-auto flex px-4 mt-4">
-      <div class="w-full">
-        <button @click="showMigrationPanel = !showMigrationPanel" class="btn btn-outline btn-primary w-full justify-between">
-          <span class="flex items-center gap-2">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-            Bulk Migrations
-          </span>
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 transition-transform" :class="showMigrationPanel ? 'rotate-180' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-          </svg>
-        </button>
-        
-        <div x-show="showMigrationPanel" x-collapse class="mt-2">
-          <div class="bg-backgroundSecondary border border-border rounded-lg p-4">
-            <div id="migration-list" class="space-y-3 max-h-80 overflow-y-auto">
-              <p class="text-gray-500 text-center py-4">No active migrations</p>
+        <!-- Single Validation Steps + Folder Comparison -->
+        <div id="single-validation-area" class="hidden">
+          <div class="validation-steps">
+            <div class="val-step" id="val-step-source">
+              <span class="val-step-title">{{t .T "index.source_label"}}</span>
+              <span class="val-step-msg" id="val-step-source-msg">-</span>
+            </div>
+            <div class="val-step" id="val-step-dest">
+              <span class="val-step-title">{{t .T "index.dest_label"}}</span>
+              <span class="val-step-msg" id="val-step-dest-msg">-</span>
+            </div>
+            <div class="val-step" id="val-step-stats">
+              <span class="val-step-title">{{t .T "index.comparison_title"}}</span>
+              <span class="val-step-msg" id="val-step-stats-msg">-</span>
+            </div>
+          </div>
+
+          <div id="folder-comparison-wrap" class="mt-md hidden">
+            <h3 class="section-box-title">{{t .T "index.comparison_title"}}</h3>
+            <div class="table-wrap mt-sm">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>{{t .T "index.folder"}}</th>
+                    <th>{{t .T "index.source_count"}}</th>
+                    <th>{{t .T "index.source_size"}}</th>
+                    <th>{{t .T "index.dest_count"}}</th>
+                    <th>{{t .T "index.dest_size"}}</th>
+                    <th>{{t .T "index.diff_count"}}</th>
+                  </tr>
+                </thead>
+                <tbody id="folder-comparison-tbody"></tbody>
+              </table>
             </div>
           </div>
         </div>
       </div>
-    </div>
 
-    <!-- User Queue -->
-    <div class="container mx-auto flex px-4">
-      <div
-        class="w-full bg-backgroundSecondary p-4 shadow-md border border-border rounded-lg"
-      >
-        <div class="flex justify-between items-center mb-4">
-          <h2 class="text-2xl font-semibold">{{index .Text "user_queue"}}</h2>
-          <div x-show="!validated">
-            <button type="button" @click="validateCredentials()"
-              class="bg-blue-500 hover:bg-blue-700 font-semibold text-white p-2 px-6 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
-              :disabled="validation.inProgress">
-              <span x-show="!validation.inProgress">{{index .Text "validate"}}</span>
-              <span x-show="validation.inProgress" class="flex items-center gap-2">
-                <svg class="animate-spin h-4 w-4" fill="none" viewBox="0 0 24 24">
-                  <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                  <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>
-                </svg>
-                ...
-              </span>
-            </button>
+      <!-- Tab 2: Bulk Account Migration -->
+      <div class="card-body hidden" id="panel-bulk" role="tabpanel" aria-labelledby="tab-btn-bulk">
+        <p class="page-subtitle">{{t .T "index.bulk_description"}}</p>
+
+        <div class="grid-2 mt-md">
+          <div class="form-row">
+            <label for="bulk-job-name" class="form-label">{{t .T "index.job_name"}} <span class="text-muted">({{t .T "common.optional"}})</span></label>
+            <input id="bulk-job-name" type="text" class="input" placeholder="{{t .T "index.job_name_placeholder"}}">
           </div>
-          <div x-show="validated" class="flex gap-2">
-            <button type="button" @click="submitSync()"
-              class="bg-blue-500 hover:bg-blue-700 font-semibold text-white p-2 px-4 rounded-lg">
-              {{index .Text "sync"}}
-            </button>
-            <button type="button" @click="resetForm()"
-              class="bg-gray-500 hover:bg-gray-600 font-semibold text-white p-2 px-4 rounded-lg">
-              {{index .Validation "reset"}}
-            </button>
+          <div class="form-row">
+            <label for="bulk-file-input" class="form-label">{{t .T "index.upload_file"}}</label>
+            <input id="bulk-file-input" type="file" accept=".csv,.txt" class="input">
           </div>
         </div>
-        <div class="grid gap-4" x-show="validated">
-          <table class="table-hover table-compact table" id="queue-table">
+
+        <div class="form-row mt-md">
+          <div class="btn-row">
+            <label for="bulk-accounts-text" class="form-label">{{t .T "index.format_hint"}}</label>
+            <button type="button" id="bulk-sample-btn" class="btn btn-sm">{{t .T "index.fill_sample"}}</button>
+          </div>
+          <textarea id="bulk-accounts-text" class="textarea" placeholder="ali,Pass123,ali,NewPass123"></textarea>
+        </div>
+
+        <details class="override-details" id="bulk-override-details">
+          <summary class="override-summary">{{t .T "index.override_servers"}}</summary>
+          <div class="override-body grid-2 mt-sm">
+            <div class="form-row">
+              <label for="bulk-src-server" class="form-label">{{t .T "index.source_label"}} - {{t .T "index.server"}}</label>
+              <div class="form-row-inline">
+                <input id="bulk-src-server" type="text" class="input" placeholder="imap.source.com">
+                <input id="bulk-src-port" type="number" min="1" max="65535" class="input" placeholder="993" aria-label="{{t .T "index.port"}}">
+              </div>
+              <label for="bulk-src-tls" class="form-label">{{t .T "index.tls_mode"}}</label>
+              <select id="bulk-src-tls" class="select">
+                <option value="">{{t .T "layout_nav.active_domain_label"}}</option>
+                <option value="tls">{{t .T "common.tls_mode_tls"}}</option>
+                <option value="starttls">{{t .T "common.tls_mode_starttls"}}</option>
+                <option value="none">{{t .T "common.tls_mode_none"}}</option>
+              </select>
+              <div id="bulk-src-tls-warn" class="alert alert-warning hidden">{{t .T "common.tls_none_warning"}}</div>
+              <label class="checkbox-label">
+                <input id="bulk-src-skip-tls" type="checkbox">
+                <span>{{t .T "index.skip_tls"}}</span>
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label for="bulk-dst-server" class="form-label">{{t .T "index.dest_label"}} - {{t .T "index.server"}}</label>
+              <div class="form-row-inline">
+                <input id="bulk-dst-server" type="text" class="input" placeholder="imap.dest.com">
+                <input id="bulk-dst-port" type="number" min="1" max="65535" class="input" placeholder="993" aria-label="{{t .T "index.port"}}">
+              </div>
+              <label for="bulk-dst-tls" class="form-label">{{t .T "index.tls_mode"}}</label>
+              <select id="bulk-dst-tls" class="select">
+                <option value="">{{t .T "layout_nav.active_domain_label"}}</option>
+                <option value="tls">{{t .T "common.tls_mode_tls"}}</option>
+                <option value="starttls">{{t .T "common.tls_mode_starttls"}}</option>
+                <option value="none">{{t .T "common.tls_mode_none"}}</option>
+              </select>
+              <div id="bulk-dst-tls-warn" class="alert alert-warning hidden">{{t .T "common.tls_none_warning"}}</div>
+              <label class="checkbox-label">
+                <input id="bulk-dst-skip-tls" type="checkbox">
+                <span>{{t .T "index.skip_tls"}}</span>
+              </label>
+            </div>
+          </div>
+        </details>
+
+        <div class="btn-row mt-md">
+          <button type="button" id="bulk-preview-btn" class="btn btn-primary">{{t .T "index.preview_btn"}}</button>
+          <button type="button" id="bulk-prevalidate-btn" class="btn hidden">{{t .T "index.prevalidate_btn"}}</button>
+          <button type="button" id="bulk-start-btn" class="btn btn-success" disabled>{{t .T "index.start_bulk_btn"}}</button>
+        </div>
+
+        <!-- Bulk Preview Table -->
+        <div id="bulk-preview-area" class="mt-md hidden">
+          <div class="queue-toolbar">
+            <h3 class="section-box-title">{{t .T "index.preview_title"}}</h3>
+            <span id="bulk-preview-summary" class="text-sm text-muted"></span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th><input type="checkbox" id="bulk-preview-select-all" aria-label="{{t .T "index.select_all"}}"></th>
+                  <th>{{t .T "index.row_index"}}</th>
+                  <th>{{t .T "index.row_source"}}</th>
+                  <th>{{t .T "index.row_dest"}}</th>
+                  <th>{{t .T "index.row_status"}}</th>
+                  <th>{{t .T "index.row_warnings"}}</th>
+                </tr>
+              </thead>
+              <tbody id="bulk-preview-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Live Bulk Progress & Recent Jobs -->
+        <div id="bulk-jobs-section" class="mt-md">
+          <div class="queue-toolbar">
+            <h3 class="section-box-title">{{t .T "index.progress_title"}}</h3>
+            <div class="btn-row">
+              <label for="bulk-recent-select" class="text-sm text-muted">{{t .T "index.recent_jobs"}}</label>
+              <select id="bulk-recent-select" class="select select-compact"></select>
+            </div>
+          </div>
+
+          <div id="bulk-live-empty" class="text-sm text-muted">{{t .T "index.no_jobs"}}</div>
+
+          <div id="bulk-live-card" class="section-box hidden">
+            <div class="queue-toolbar">
+              <div>
+                <strong id="bulk-live-title"></strong>
+                <span class="badge ml-sm" id="bulk-live-status"></span>
+              </div>
+              <div class="text-sm tabular" id="bulk-live-counts"></div>
+            </div>
+            <progress id="bulk-live-progress" class="progress-bar" value="0" max="100"></progress>
+            <div class="table-wrap mt-sm">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>{{t .T "index.col_source"}}</th>
+                    <th>{{t .T "index.col_destination"}}</th>
+                    <th>{{t .T "index.col_status"}}</th>
+                    <th>{{t .T "index.col_progress"}}</th>
+                    <th>{{t .T "index.col_details"}}</th>
+                  </tr>
+                </thead>
+                <tbody id="bulk-live-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Task Queue & Multi-Select Bulk Actions -->
+    <section class="card" id="queue-section">
+      <div class="card-header">
+        <h2 class="card-title">{{t .T "index.queue_title"}}</h2>
+        <div class="filter-pills" role="group" aria-label="Domain scope">
+          <button type="button" class="pill-btn is-active" id="scope-active-btn" data-scope="active">{{t .T "index.scope_active_domain"}}</button>
+          <button type="button" class="pill-btn" id="scope-all-btn" data-scope="all">{{t .T "index.scope_all_domains"}}</button>
+        </div>
+      </div>
+
+      <div class="card-body">
+        <div class="queue-toolbar">
+          <div class="filter-pills" id="queue-status-pills" role="group" aria-label="Status filters">
+            <button type="button" class="pill-btn is-active" data-status-filter="">{{t .T "index.filter_all"}}</button>
+            <button type="button" class="pill-btn" data-status-filter="In Progress">{{t .T "index.filter_in_progress"}}</button>
+            <button type="button" class="pill-btn" data-status-filter="Pending">{{t .T "index.filter_pending"}}</button>
+            <button type="button" class="pill-btn" data-status-filter="Done">{{t .T "index.filter_done"}}</button>
+            <button type="button" class="pill-btn" data-status-filter="Error">{{t .T "index.filter_error"}}</button>
+            <button type="button" class="pill-btn" data-status-filter="Cancelled">{{t .T "index.filter_cancelled"}}</button>
+          </div>
+          <div class="btn-row">
+            <input id="queue-search" type="search" class="input select-compact" placeholder="{{t .T "index.search_placeholder"}}" aria-label="{{t .T "common.search"}}">
+            <button type="button" id="queue-refresh-btn" class="btn btn-sm">{{t .T "common.refresh"}}</button>
+          </div>
+        </div>
+
+        <!-- Sticky Multi-Select Bulk Action Bar -->
+        <div id="queue-bulk-bar" class="bulk-action-bar hidden" role="region" aria-label="Bulk task actions">
+          <div class="fw-bold text-sm">
+            <span id="queue-selected-count">0</span> {{t .T "index.selected_count"}}
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-sm btn-primary" data-bulk-action="retry">{{t .T "index.bulk_retry"}}</button>
+            <button type="button" class="btn btn-sm btn-warning" data-bulk-action="cancel">{{t .T "index.bulk_cancel"}}</button>
+            <button type="button" class="btn btn-sm" data-bulk-action="validate">{{t .T "index.bulk_validate"}}</button>
+            <button type="button" class="btn btn-sm btn-danger" data-bulk-action="delete">{{t .T "index.bulk_delete"}}</button>
+          </div>
+        </div>
+
+        <div id="queue-bulk-results" class="alert hidden mt-sm" role="status"></div>
+
+        <div class="table-wrap">
+          <table class="data-table">
             <thead>
               <tr>
-                <th>{{index .Table "index"}}</th>
-                <th>{{index .Table "source_server"}}</th>
-                <th>{{index .Table "source_account"}}</th>
-                <th>{{index .Table "dest_server"}}</th>
-                <th>{{index .Table "dest_account"}}</th>
-                <th>{{index .Table "status"}}</th>
-                <th>{{index .Table "actions"}}</th>
+                <th><input type="checkbox" id="queue-select-all" aria-label="{{t .T "index.select_all"}}"></th>
+                <th>#</th>
+                <th>{{t .T "index.col_domain"}}</th>
+                <th>{{t .T "index.col_source"}}</th>
+                <th>{{t .T "index.col_destination"}}</th>
+                <th>{{t .T "index.col_status"}}</th>
+                <th>{{t .T "index.col_progress"}}</th>
+                <th>{{t .T "index.col_actions"}}</th>
               </tr>
             </thead>
-            <tbody id="table-body">
-              {{template "tbody.html"}}
+            <tbody id="queue-tbody">
+              <tr><td colspan="8" class="text-muted">{{t .T "common.loading"}}</td></tr>
             </tbody>
           </table>
         </div>
-        <div x-show="currentMigrationId" class="mt-4">
-          <div class="bg-backgroundSecondary border border-border rounded-lg p-4">
-            <div class="flex items-center justify-between mb-4">
-              <h3 class="text-lg font-semibold flex items-center gap-2">
-                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 text-blue-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
-                Bulk Migration Progress
-              </h3>
-              <button @click="currentMigrationId = null" class="btn btn-sm btn-ghost">Clear</button>
-            </div>
-            <div id="bulk-progress-container" class="space-y-3 max-h-64 overflow-y-auto">
-              <!-- Bulk migration status will be rendered here -->
-            </div>
+
+        <div class="pagination" id="queue-pagination">
+          <span class="text-sm text-muted" id="queue-page-info"></span>
+          <div class="btn-row">
+            <button type="button" id="queue-prev-btn" class="btn btn-sm">&lt;</button>
+            <button type="button" id="queue-next-btn" class="btn btn-sm">&gt;</button>
           </div>
         </div>
       </div>
-    </div>
+    </section>
+  </main>
 
-    <!-- Bulk Migration Modal -->
-    <div x-show="showBulkModal" class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" style="display: none;" x-transition:enter="transition ease-out duration-200" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" x-transition:leave="transition ease-in duration-150" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0">
-      <div class="bg-backgroundSecondary p-6 rounded-xl shadow-2xl w-full max-w-2xl" @click.outside="showBulkModal = false">
-        <div class="flex items-center justify-between mb-6">
-          <h2 class="text-2xl font-bold flex items-center gap-3">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-7 w-7 text-blue-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-            </svg>
-            Bulk Mail Migration
-          </h2>
-          <button @click="showBulkModal = false" class="btn btn-sm btn-circle btn-ghost">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-        
-        <form id="bulk-migration-form" class="space-y-5">
-          <div class="grid grid-cols-2 gap-4 p-4 bg-background rounded-lg">
-            <div class="space-y-2">
-              <label class="block font-semibold text-sm">Source Server</label>
-              <input type="text" id="bulk_source_server" class="input input-bordered w-full" placeholder="imap.example.com:993">
-            </div>
-            <div class="space-y-2">
-              <label class="block font-semibold text-sm">Destination Server</label>
-              <input type="text" id="bulk_destination_server" class="input input-bordered w-full" placeholder="imap.example.com:993">
-            </div>
-            <div class="flex items-center gap-2">
-              <input type="checkbox" id="bulk_source_tls" class="checkbox checkbox-primary" checked>
-              <label class="text-sm">TLS/SSL</label>
-            </div>
-            <div class="flex items-center gap-2">
-              <input type="checkbox" id="bulk_destination_tls" class="checkbox checkbox-primary" checked>
-              <label class="text-sm">TLS/SSL</label>
-            </div>
-          </div>
-          
-          <div class="space-y-2">
-            <label class="block font-semibold">Accounts (CSV)</label>
-            <p class="text-xs text-gray-500">Format: source_user,source_password,destination_user,destination_password</p>
-            <textarea id="bulk_accounts" class="textarea textarea-bordered w-full h-48 font-mono text-sm" style="min-width: 100%;" placeholder="user1@source.com,pass1,user1@dest.com,pass1
-user2@source.com,pass2,user2@dest.com,pass2"></textarea>
-          </div>
-          
-          <div class="flex justify-end gap-3 pt-2">
-            <button type="button" @click="showBulkModal = false" class="btn btn-ghost">Cancel</button>
-            <button type="submit" class="btn text-white hover:text-white" style="background-color: #22c55e; border-color: #22c55e;" onmouseover="this.style.backgroundColor='#16a34a'" onmouseout="this.style.backgroundColor='#22c55e'">
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-1" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z" />
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              Start Migration
-            </button>
-          </div>
-        </form>
+  <!-- Log & Steps Modal -->
+  <div id="task-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 class="card-title" id="task-modal-title">{{t .T "index.log_modal_title"}}</h2>
+        <button type="button" id="task-modal-close" class="btn btn-sm">{{t .T "common.close"}}</button>
+      </div>
+      <div class="modal-body">
+        <div id="task-modal-steps" class="stepper"></div>
+        <div id="task-modal-error" class="error-callout hidden"></div>
+        <pre id="task-modal-log" class="log-pre"></pre>
       </div>
     </div>
+  </div>
 
-    <!-- Activity Log Panel -->
-    <div class="fixed bottom-0 left-0 right-0 z-40 transition-all duration-300"
-      :class="activityLogOpen ? 'h-72' : 'h-10'"
-      x-show="activityLog.length > 0 || currentMigrationId"
-      x-cloak
-      x-transition>
-      <!-- Toggle Bar -->
-      <div class="bg-backgroundSecondary border-t border-border px-4 h-10 flex items-center justify-between cursor-pointer select-none"
-        @click="activityLogOpen = !activityLogOpen">
-        <div class="flex items-center gap-2">
-          <div class="relative flex items-center">
-            <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-blue-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-            </svg>
-            <span x-show="activityHasRunning" class="absolute -top-1 -right-1 flex h-2 w-2">
-              <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
-              <span class="relative inline-flex rounded-full h-2 w-2 bg-blue-500"></span>
-            </span>
-          </div>
-          <span class="font-semibold text-sm">{{index .Validation "activity_log"}}</span>
-          <span class="text-xs px-1.5 py-0.5 rounded-full bg-gray-200 dark:bg-gray-700" x-text="activityLog.length"></span>
-          <!-- Inline latest event preview when collapsed -->
-          <span x-show="!activityLogOpen && activityLog.length > 0" class="text-xs text-gray-500 ml-2 truncate max-w-md"
-            x-text="activityLog[activityLog.length - 1]?.source + ' → ' + activityLog[activityLog.length - 1]?.destination + ' — ' + activityLog[activityLog.length - 1]?.message">
-          </span>
-        </div>
-        <div class="flex items-center gap-2">
-          <button @click.stop="activityLog = []; activityPrevStates = {}" class="text-xs text-gray-400 hover:text-gray-600 px-2 py-0.5 rounded hover:bg-gray-100 dark:hover:bg-gray-800">
-            {{index .Validation "activity_clear"}}
-          </button>
-          <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4 text-gray-400 transition-transform" :class="activityLogOpen ? '' : 'rotate-180'" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-          </svg>
-        </div>
-      </div>
-      <!-- Log Content -->
-      <div x-show="activityLogOpen" class="bg-backgroundSecondary border-t border-border overflow-hidden" style="height: calc(100% - 2.5rem);">
-        <div class="h-full overflow-y-auto px-4 py-2 space-y-1 font-mono text-xs" id="activity-log-scroll"
-          x-ref="activityLogScroll">
-          <template x-if="activityLog.length === 0">
-            <p class="text-gray-400 text-center py-8">{{index .Validation "activity_no_events"}}</p>
-          </template>
-          <template x-for="(entry, idx) in activityLog" :key="idx">
-            <div class="flex items-start gap-2 py-1 px-2 rounded hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors"
-              :class="entry.status === 'completed' ? 'border-l-2 border-green-500' :
-                      entry.status === 'failed' ? 'border-l-2 border-red-500' :
-                      entry.status === 'syncing' ? 'border-l-2 border-blue-500' :
-                      entry.status === 'validating' ? 'border-l-2 border-yellow-500' : 'border-l-2 border-gray-300'">
-              <!-- Status icon -->
-              <div class="flex-shrink-0 mt-0.5">
-                <template x-if="entry.status === 'completed'">
-                  <svg class="w-3.5 h-3.5 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"></path></svg>
-                </template>
-                <template x-if="entry.status === 'failed'">
-                  <svg class="w-3.5 h-3.5 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M6 18L18 6M6 6l12 12"></path></svg>
-                </template>
-                <template x-if="entry.status === 'syncing'">
-                  <svg class="w-3.5 h-3.5 text-blue-500 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
-                </template>
-                <template x-if="entry.status === 'validating'">
-                  <svg class="w-3.5 h-3.5 text-yellow-500 animate-pulse" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
-                </template>
-                <template x-if="entry.status === 'pending'">
-                  <svg class="w-3.5 h-3.5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-                </template>
-              </div>
-              <!-- Timestamp -->
-              <span class="text-gray-400 flex-shrink-0" x-text="entry.time"></span>
-              <!-- Account info -->
-              <span class="text-gray-300 flex-shrink-0">|</span>
-              <span class="font-medium truncate" x-text="entry.source"></span>
-              <span class="text-gray-400 flex-shrink-0">→</span>
-              <span class="font-medium truncate" x-text="entry.destination"></span>
-              <span class="text-gray-300 flex-shrink-0">—</span>
-              <!-- Status message -->
-              <span :class="entry.status === 'completed' ? 'text-green-500' :
-                           entry.status === 'failed' ? 'text-red-500' :
-                           entry.status === 'syncing' ? 'text-blue-500' :
-                           entry.status === 'validating' ? 'text-yellow-500' : 'text-gray-400'"
-                x-text="entry.message"></span>
-              <!-- Error detail -->
-              <span x-show="entry.error" class="text-red-400 truncate" x-text="entry.error ? '(' + entry.error + ')' : ''"></span>
-            </div>
-          </template>
-        </div>
-      </div>
-    </div>
-
-    <!-- Toast Container for per-account notifications -->
-    <div class="fixed top-4 right-4 z-50 space-y-2 pointer-events-none" style="max-width: 400px;">
-      <template x-for="(toast, idx) in toasts" :key="toast.id">
-        <div class="pointer-events-auto transform transition-all duration-300 ease-out"
-          x-show="toast.visible"
-          x-transition:enter="transition ease-out duration-300"
-          x-transition:enter-start="opacity-0 translate-x-8"
-          x-transition:enter-end="opacity-100 translate-x-0"
-          x-transition:leave="transition ease-in duration-200"
-          x-transition:leave-start="opacity-100 translate-x-0"
-          x-transition:leave-end="opacity-0 translate-x-8"
-          @click="removeToast(toast.id)">
-          <div class="rounded-lg shadow-lg border px-4 py-3 flex items-start gap-3 cursor-pointer"
-            :class="toast.type === 'success' ? 'bg-green-50 dark:bg-green-900/30 border-green-200 dark:border-green-800' :
-                    toast.type === 'error' ? 'bg-red-50 dark:bg-red-900/30 border-red-200 dark:border-red-800' :
-                    'bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800'">
-            <div class="flex-shrink-0 mt-0.5">
-              <template x-if="toast.type === 'success'">
-                <svg class="w-5 h-5 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-              </template>
-              <template x-if="toast.type === 'error'">
-                <svg class="w-5 h-5 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
-              </template>
-              <template x-if="toast.type === 'info'">
-                <svg class="w-5 h-5 text-blue-500 animate-spin" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path></svg>
-              </template>
-            </div>
-            <div class="min-w-0">
-              <p class="text-sm font-medium"
-                :class="toast.type === 'success' ? 'text-green-800 dark:text-green-200' :
-                        toast.type === 'error' ? 'text-red-800 dark:text-red-200' :
-                        'text-blue-800 dark:text-blue-200'"
-                x-text="toast.title"></p>
-              <p class="text-xs mt-0.5 truncate"
-                :class="toast.type === 'success' ? 'text-green-600 dark:text-green-400' :
-                        toast.type === 'error' ? 'text-red-600 dark:text-red-400' :
-                        'text-blue-600 dark:text-blue-400'"
-                x-text="toast.body"></p>
-            </div>
-          </div>
-        </div>
-      </template>
-    </div>
-
-    <!-- Footer -->
-    <div class="container mx-auto flex justify-center p-4" :class="(activityLog.length > 0 || currentMigrationId) ? 'mb-72' : ''">
-      <p class="text-center text-gray-500 dark:text-gray-400">imapsync-web</p>
-    </div>
-
-    <!-- Error notification -->
-    <div
-      class="alert alert-error max-w-sm absolute top-0 right-0 mt-4 mr-4 cursor-pointer slide-out"
-      id="error-notification"
-    >
-      <svg
-        width="48"
-        height="48"
-        viewBox="0 0 48 48"
-        fill="none"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <path
-          fill-rule="evenodd"
-          clip-rule="evenodd"
-          d="M24 4C12.96 4 4 12.96 4 24C4 35.04 12.96 44 24 44C35.04 44 44 35.04 44 24C44 12.96 35.04 4 24 4ZM24 26C22.9 26 22 25.1 22 24V16C22 14.9 22.9 14 24 14C25.1 14 26 14.9 26 16V24C26 25.1 25.1 26 24 26ZM26 34H22V30H26V34Z"
-          fill="#E92C2C"
-        />
-      </svg>
-      <div class="flex w-full justify-between">
-        <div class="flex flex-col">
-          <span>Error</span>
-          <span class="text-content2">Long sample text</span>
-        </div>
-        <svg
-          width="24"
-          height="24"
-          viewBox="0 0 24 24"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <path
-            fill-rule="evenodd"
-            clip-rule="evenodd"
-            d="M18.3007 5.71C17.9107 5.32 17.2807 5.32 16.8907 5.71L12.0007 10.59L7.1107 5.7C6.7207 5.31 6.0907 5.31 5.7007 5.7C5.3107 6.09 5.3107 6.72 5.7007 7.11L10.5907 12L5.7007 16.89C5.3107 17.28 5.3107 17.91 5.7007 18.3C6.0907 18.69 6.7207 18.69 7.1107 18.3L12.0007 13.41L16.8907 18.3C17.2807 18.69 17.9107 18.69 18.3007 18.3C18.6907 17.91 18.6907 17.28 18.3007 16.89L13.4107 12L18.3007 7.11C18.6807 6.73 18.6807 6.09 18.3007 5.71Z"
-            fill="#969696"
-          />
-        </svg>
-      </div>
-    </div>
-
-    <script>
-      document.getElementById('bulk-migration-form')?.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        
-        const sourceServer = document.getElementById('bulk_source_server').value;
-        const sourceTLS = document.getElementById('bulk_source_tls').checked;
-        const destinationServer = document.getElementById('bulk_destination_server').value;
-        const destinationTLS = document.getElementById('bulk_destination_tls').checked;
-        const accounts = document.getElementById('bulk_accounts').value;
-
-        if (!sourceServer || !destinationServer || !accounts) {
-          alert('Please fill all fields');
-          return;
-        }
-
-        try {
-          const response = await fetch('/api/bulk', {
-            method: 'POST',
-            headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({
-              source_server: sourceServer,
-              source_use_tls: sourceTLS,
-              destination_server: destinationServer,
-              destination_use_tls: destinationTLS,
-              accounts: accounts
-            })
-          });
-
-          const data = await response.json();
-          if (response.ok) {
-            document.getElementById('bulk-migration-form').reset();
-            const alpineData = Alpine.$data(document.querySelector('[x-data="data"]'));
-            if (alpineData) {
-              alpineData.currentMigrationId = data.migration_id;
-              alpineData.showMigrationPanel = true;
-              alpineData.activityLogOpen = true;
-              alpineData.startMigrationPolling();
-            }
-          } else {
-            alert('Error: ' + data.error);
-          }
-        } catch (err) {
-          alert('Error starting migration: ' + err);
-        }
-      });
-
-      function hideNotification() {
-        var notification = document.getElementById("error-notification");
-        notification.classList.add("slide-out");
-        setTimeout(function () {
-          notification.classList.add("hide");
-        }, 500);
-      }
-
-      function attachEventListeners() {
-        var notification = document.getElementById("error-notification");
-        notification.addEventListener("click", hideNotification);
-      }
-
-      document.addEventListener("htmx:afterSwap", function (event) {
-        if (event.detail.target.id === "error-notification") {
-          attachEventListeners();
-        }
-      });
-
-      var toggleDark = document.getElementById("theme-dark-toggle");
-      var toggleLight = document.getElementById("theme-light-toggle");
-
-      var storedTheme =
-        localStorage.getItem("theme") ||
-        (window.matchMedia("(prefers-color-scheme: dark)").matches
-          ? "dark"
-          : "light");
-      if (storedTheme)
-        document.documentElement.setAttribute("data-theme", storedTheme);
-      if (storedTheme === "dark") {
-        toggleDark.classList.add("dropdown-active");
-        toggleLight.classList.remove("dropdown-active");
-      } else {
-        toggleLight.classList.add("dropdown-active");
-        toggleDark.classList.remove("dropdown-active");
-      }
-
-      function darkMode() {
-        document.documentElement.setAttribute("data-theme", "dark");
-        toggleDark.classList.add("dropdown-active");
-        toggleLight.classList.remove("dropdown-active");
-        localStorage.setItem("theme", "dark");
-      }
-
-      function lightMode() {
-        document.documentElement.setAttribute("data-theme", "light");
-        toggleLight.classList.add("dropdown-active");
-        toggleDark.classList.remove("dropdown-active");
-        localStorage.setItem("theme", "light");
-      }
-
-      toggleDark.addEventListener("click", darkMode, false);
-      toggleLight.addEventListener("click", lightMode, false);
-
-      document.addEventListener("alpine:init", () => {
-        Alpine.data("data", () => ({
-          model_open: "",
-          showBulkModal: false,
-          source_provider: "Custom",
-          source_server: "{{.SourceDetails.Server}}",
-          source_use_tls: false,
-          destination_provider: "Custom",
-          destination_server: "{{.DestinationDetails.Server}}",
-          destination_use_tls: false,
-
-          validated: false,
-          showMigrationPanel: false,
-          currentMigrationId: null,
-          migrationInterval: null,
-          migrations: [],
-
-          activityLog: [],
-          activityLogOpen: false,
-          activityPrevStates: {},
-          activityHasRunning: false,
-          toasts: [],
-          toastCounter: 0,
-
-          validation: {
-            visible: false,
-            inProgress: false,
-            source: { status: 'idle', message: '' },
-            destination: { status: 'idle', message: '' },
-            stats: { status: 'idle', message: '' },
-          },
-
-          mailboxComparison: null,
-
-          vmsg: {
-            source_connecting: "{{index .Validation "source_connecting"}}",
-            source_success: "{{index .Validation "source_success"}}",
-            dest_connecting: "{{index .Validation "dest_connecting"}}",
-            dest_success: "{{index .Validation "dest_success"}}",
-            dest_waiting: "{{index .Validation "dest_waiting"}}",
-            dest_skipped: "{{index .Validation "dest_skipped"}}",
-            connection_failed: "{{index .Validation "connection_failed"}}",
-            auth_failed: "{{index .Validation "auth_failed"}}",
-            missing_field: "{{index .Validation "missing_field"}}",
-            source_label: "{{index .Validation "source_label"}}",
-            dest_label: "{{index .Validation "dest_label"}}",
-            stats_loading: "{{index .Validation "stats_loading"}}",
-            stats_success: "{{index .Validation "stats_success"}}",
-            stats_error: "{{index .Validation "stats_error"}}",
-            sync_added: "{{index .Validation "sync_added"}}",
-            activity_validating: "{{index .Validation "activity_validating"}}",
-            activity_syncing: "{{index .Validation "activity_syncing"}}",
-            activity_completed: "{{index .Validation "activity_completed"}}",
-            activity_failed: "{{index .Validation "activity_failed"}}",
-            activity_pending: "{{index .Validation "activity_pending"}}",
-          },
-
-          syncMessage: null,
-
-          providers: {
-            "Custom": { host: "", port: 993, useTLS: false },
-            "Gmail": { host: "imap.gmail.com", port: 993, useTLS: true },
-            "Google Workspace": { host: "imap.gmail.com", port: 993, useTLS: true },
-            "Outlook": { host: "outlook.office365.com", port: 993, useTLS: true },
-            "Yahoo": { host: "imap.mail.yahoo.com", port: 993, useTLS: true },
-            "Yandex": { host: "imap.yandex.com", port: 993, useTLS: true },
-            "Zoho Mail": { host: "imap.zoho.com", port: 993, useTLS: true },
-            "iCloud": { host: "imap.mail.me.com", port: 993, useTLS: true },
-            "GMX": { host: "imap.gmx.com", port: 993, useTLS: true },
-            "ProtonMail": { host: "127.0.0.1", port: 1143, useTLS: false }
-          },
-
-          updateSourceFromProvider() {
-            const provider = this.providers[this.source_provider];
-            if (this.source_provider === 'Custom') {
-              this.source_server = '';
-              this.source_use_tls = false;
-            } else {
-              this.source_server = provider.host + ":" + provider.port;
-              this.source_use_tls = provider.useTLS;
-            }
-          },
-
-          updateDestinationFromProvider() {
-            const provider = this.providers[this.destination_provider];
-            if (this.destination_provider === 'Custom') {
-              this.destination_server = '';
-              this.destination_use_tls = false;
-            } else {
-              this.destination_server = provider.host + ":" + provider.port;
-              this.destination_use_tls = provider.useTLS;
-            }
-          },
-
-          async validateCredentials() {
-            this.validation.visible = true;
-            this.validation.inProgress = true;
-            this.validated = false;
-            this.mailboxComparison = null;
-            this.validation.source = { status: 'loading', message: this.vmsg.source_connecting };
-            this.validation.destination = { status: 'idle', message: this.vmsg.dest_waiting };
-            this.validation.stats = { status: 'idle', message: '' };
-
-            const formData = new FormData(document.getElementById('credentials_form'));
-
-            try {
-              const res = await fetch('/api/validate/step?side=source', { method: 'POST', body: formData });
-              const data = await res.json();
-
-              if (data.success) {
-                this.validation.source = { status: 'success', message: this.vmsg.source_success };
-              } else {
-                let msg = this.vmsg.source_label + ': ';
-                if (data.error_type === 'connection') msg += this.vmsg.connection_failed;
-                else if (data.error_type === 'auth') msg += this.vmsg.auth_failed;
-                else if (data.error_type === 'missing') msg += this.vmsg.missing_field;
-                else msg += data.message;
-
-                this.validation.source = { status: 'error', message: msg };
-                this.validation.destination = { status: 'skipped', message: this.vmsg.dest_skipped };
-                this.validation.inProgress = false;
-                return;
-              }
-            } catch (e) {
-              this.validation.source = { status: 'error', message: this.vmsg.source_label + ': ' + e.message };
-              this.validation.destination = { status: 'skipped', message: this.vmsg.dest_skipped };
-              this.validation.inProgress = false;
-              return;
-            }
-
-            this.validation.destination = { status: 'loading', message: this.vmsg.dest_connecting };
-
-            try {
-              const res = await fetch('/api/validate/step?side=destination', { method: 'POST', body: formData });
-              const data = await res.json();
-
-              if (data.success) {
-                this.validation.destination = { status: 'success', message: this.vmsg.dest_success };
-              } else {
-                let msg = this.vmsg.dest_label + ': ';
-                if (data.error_type === 'connection') msg += this.vmsg.connection_failed;
-                else if (data.error_type === 'auth') msg += this.vmsg.auth_failed;
-                else if (data.error_type === 'missing') msg += this.vmsg.missing_field;
-                else msg += data.message;
-
-                this.validation.destination = { status: 'error', message: msg };
-                this.validation.inProgress = false;
-                return;
-              }
-            } catch (e) {
-              this.validation.destination = { status: 'error', message: this.vmsg.dest_label + ': ' + e.message };
-              this.validation.inProgress = false;
-              return;
-            }
-
-            this.validation.stats = { status: 'loading', message: this.vmsg.stats_loading };
-
-            try {
-              const res = await fetch('/api/validate/stats', { method: 'POST', body: formData });
-              const data = await res.json();
-              this.computeComparison(data);
-              this.validation.stats = { status: 'success', message: this.vmsg.stats_success };
-              this.validated = true;
-              this.showQueue();
-            } catch (e) {
-              this.validation.stats = { status: 'error', message: this.vmsg.stats_error };
-              this.validated = true;
-              this.showQueue();
-            }
-
-            this.validation.inProgress = false;
-          },
-
-          computeComparison(data) {
-            const srcBoxes = data.source?.mailboxes || [];
-            const dstBoxes = data.destination?.mailboxes || [];
-            const map = {};
-
-            srcBoxes.forEach(mb => {
-              map[mb.name] = { name: mb.name, src_messages: mb.messages, src_size: mb.size_mb, dst_messages: 0, dst_size: 0 };
-            });
-            dstBoxes.forEach(mb => {
-              if (map[mb.name]) {
-                map[mb.name].dst_messages = mb.messages;
-                map[mb.name].dst_size = mb.size_mb;
-              } else {
-                map[mb.name] = { name: mb.name, src_messages: 0, src_size: 0, dst_messages: mb.messages, dst_size: mb.size_mb };
-              }
-            });
-
-            this.mailboxComparison = {
-              rows: Object.values(map),
-              source_total_messages: data.source?.total_messages || 0,
-              source_total_size: data.source?.total_size_mb || 0,
-              dest_total_messages: data.destination?.total_messages || 0,
-              dest_total_size: data.destination?.total_size_mb || 0,
-            };
-          },
-
-          async refreshComparison() {
-            if (!this.validated) return;
-            const formData = new FormData(document.getElementById('credentials_form'));
-            try {
-              const res = await fetch('/api/validate/stats', { method: 'POST', body: formData });
-              const data = await res.json();
-              this.computeComparison(data);
-            } catch (e) {}
-          },
-
-          async submitSync() {
-            const formData = new FormData(document.getElementById('credentials_form'));
-            formData.append('submit_sync', 'start');
-
-            try {
-              const res = await fetch('/api/validate', { method: 'POST', body: formData });
-              if (res.ok) {
-                this.syncMessage = this.vmsg.sync_added;
-                setTimeout(() => { this.syncMessage = null; }, 4000);
-                this.showQueue();
-                this.watchForCompletion();
-              }
-            } catch (e) {
-              console.error('Sync error:', e);
-            }
-          },
-
-          watchForCompletion() {
-            if (this._watchInterval) clearInterval(this._watchInterval);
-            this._watchInterval = setInterval(async () => {
-              try {
-                const res = await fetch('/api/stats');
-                const stats = await res.json();
-                if ((stats.in_progress_tasks || 0) === 0) {
-                  clearInterval(this._watchInterval);
-                  this._watchInterval = null;
-                  this.refreshComparison();
-                  this.fetchStats();
-                }
-              } catch(e) {}
-            }, 3000);
-          },
-
-          resetForm() {
-            this.validated = false;
-            this.validation = {
-              visible: false,
-              inProgress: false,
-              source: { status: 'idle', message: '' },
-              destination: { status: 'idle', message: '' },
-              stats: { status: 'idle', message: '' },
-            };
-            this.mailboxComparison = null;
-            document.getElementById('source_account').value = '';
-            document.getElementById('source_password').value = '';
-            document.getElementById('destination_account').value = '';
-            document.getElementById('destination_password').value = '';
-          },
-
-          showQueue() {
-            if (this.validated === true) {
-              htmx.ajax(
-                "POST",
-                "/api/search?exact=true&source_server=" +
-                  encodeURIComponent(this.source_server) +
-                  "&source_account=" +
-                  encodeURIComponent(document.getElementById("source_account").value) +
-                  "&destination_server=" +
-                  encodeURIComponent(this.destination_server) +
-                  "&destination_account=" +
-                  encodeURIComponent(document.getElementById("destination_account").value) +
-                  "",
-                { target: "#table-body", swap: "innerHTML" }
-              );
-            }
-          },
-
-          init() {
-            setInterval(() => {
-              this.showQueue();
-            }, 2000);
-            
-            this.fetchAllMigrations();
-            this.fetchStats();
-            setInterval(() => {
-              this.fetchStats();
-            }, 5000);
-          },
-
-          async fetchStats() {
-            try {
-              const response = await fetch('/api/stats');
-              const stats = await response.json();
-              document.getElementById('stat-total').textContent = stats.total_tasks || 0;
-              document.getElementById('stat-completed').textContent = stats.completed_tasks || 0;
-              document.getElementById('stat-failed').textContent = stats.failed_tasks || 0;
-              document.getElementById('stat-in-progress').textContent = stats.in_progress_tasks || 0;
-              document.getElementById('stat-success-rate').textContent = (stats.success_rate || 0).toFixed(1) + '%';
-            } catch (e) {
-              console.error('Error fetching stats:', e);
-            }
-          },
-
-          update_status(result) {
-            this.validated = result;
-            this.showQueue();
-          },
-
-          async startBulkMigration() {
-            const sourceServer = document.getElementById('bulk_source_server').value;
-            const sourceTLS = document.getElementById('bulk_source_tls').checked;
-            const destinationServer = document.getElementById('bulk_destination_server').value;
-            const destinationTLS = document.getElementById('bulk_destination_tls').checked;
-            const accounts = document.getElementById('bulk_accounts').value;
-
-            if (!sourceServer || !destinationServer || !accounts) {
-              alert('Please fill all fields');
-              return;
-            }
-
-            try {
-              const response = await fetch('/api/bulk', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({
-                  source_server: sourceServer,
-                  source_use_tls: sourceTLS,
-                  destination_server: destinationServer,
-                  destination_use_tls: destinationTLS,
-                  accounts: accounts
-                })
-              });
-
-              const data = await response.json();
-              if (response.ok) {
-                this.currentMigrationId = data.migration_id;
-                this.showMigrationPanel = true;
-                this.showBulkModal = false;
-                this.activityLogOpen = true;
-                this.startMigrationPolling();
-                this.fetchAllMigrations();
-              } else {
-                alert('Error: ' + data.error);
-              }
-            } catch (err) {
-              alert('Error starting migration: ' + err);
-            }
-          },
-
-          startMigrationPolling() {
-            if (this.migrationInterval) clearInterval(this.migrationInterval);
-            
-            this.migrationInterval = setInterval(() => {
-              this.updateMigrationStatus();
-              this.fetchAllMigrations();
-            }, 2000);
-          },
-
-          async fetchAllMigrations() {
-            // For now, just show current migration
-            if (this.currentMigrationId) {
-              this.updateMigrationStatus();
-            }
-          },
-
-          async updateMigrationStatus() {
-            if (!this.currentMigrationId) return;
-
-            try {
-              const response = await fetch(`/api/bulk/status?id=${this.currentMigrationId}`);
-              const data = await response.json();
-              
-              if (!response.ok) {
-                clearInterval(this.migrationInterval);
-                return;
-              }
-
-              this.renderBulkProgress(data);
-            } catch (err) {
-              console.error('Error fetching migration status:', err);
-            }
-          },
-
-          addActivityEntry(source, destination, status, message, error) {
-            const now = new Date();
-            const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-            this.activityLog.push({ time, source, destination, status, message, error: error || '' });
-            this.$nextTick(() => {
-              const el = this.$refs.activityLogScroll;
-              if (el) el.scrollTop = el.scrollHeight;
-            });
-          },
-
-          getStatusMessage(status) {
-            switch(status) {
-              case 'validating': return this.vmsg.activity_validating;
-              case 'syncing': return this.vmsg.activity_syncing;
-              case 'completed': return this.vmsg.activity_completed;
-              case 'failed': return this.vmsg.activity_failed;
-              case 'pending': return this.vmsg.activity_pending;
-              default: return status;
-            }
-          },
-
-          addToast(type, title, body) {
-            const id = ++this.toastCounter;
-            this.toasts.push({ id, type, title, body, visible: true });
-            setTimeout(() => this.removeToast(id), 5000);
-          },
-
-          removeToast(id) {
-            const toast = this.toasts.find(t => t.id === id);
-            if (toast) toast.visible = false;
-            setTimeout(() => {
-              this.toasts = this.toasts.filter(t => t.id !== id);
-            }, 300);
-          },
-
-          trackStatusChanges(accounts) {
-            let hasRunning = false;
-
-            accounts.forEach((account) => {
-              const key = account.source_user + '>' + account.destination_user;
-              const prev = this.activityPrevStates[key];
-
-              if (account.status === 'syncing' || account.status === 'validating') {
-                hasRunning = true;
-              }
-
-              if (prev === account.status) return;
-
-              this.activityPrevStates[key] = account.status;
-
-              this.addActivityEntry(
-                account.source_user,
-                account.destination_user,
-                account.status,
-                this.getStatusMessage(account.status),
-                account.error
-              );
-
-              if (account.status === 'completed') {
-                this.addToast('success', this.vmsg.activity_completed, account.source_user + ' → ' + account.destination_user);
-              } else if (account.status === 'failed') {
-                this.addToast('error', this.vmsg.activity_failed, account.source_user + ': ' + (account.error || ''));
-              }
-            });
-
-            this.activityHasRunning = hasRunning;
-          },
-
-          renderBulkProgress(data) {
-            const container = document.getElementById('bulk-progress-container');
-            if (!container) return;
-
-            this.trackStatusChanges(data.accounts);
-
-            let completed = 0;
-            let failed = 0;
-            let syncing = 0;
-            let validating = 0;
-
-            let html = '';
-            data.accounts.forEach((account, index) => {
-              const statusClass = account.status === 'completed' ? 'bg-success' : 
-                                  account.status === 'failed' ? 'bg-error' : 
-                                  account.status === 'syncing' ? 'bg-info' : 'bg-base-300';
-              const statusIcon = account.status === 'completed' ? 
-                '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>' :
-                account.status === 'failed' ? 
-                '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>' :
-                account.status === 'syncing' ?
-                '<svg class="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>' :
-                '<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>';
-
-              const statusText = account.status === 'completed' ? 'Completed' : 
-                               account.status === 'failed' ? 'Failed' :
-                               account.status === 'validating' ? 'Validating...' : 
-                               account.status === 'syncing' ? 'Syncing...' : 'Pending';
-
-              const errorText = account.error ? `<p class="text-xs text-error mt-1">${account.error}</p>` : '';
-
-              if (account.status === 'completed') completed++;
-              else if (account.status === 'failed') failed++;
-              else if (account.status === 'syncing') syncing++;
-              else if (account.status === 'validating') validating++;
-              
-              html += `
-                <div class="flex items-center gap-3 p-3 bg-base rounded-lg border border-border">
-                  <div class="text-${account.status === 'completed' ? 'success' : account.status === 'failed' ? 'error' : 'neutral'}">
-                    ${statusIcon}
-                  </div>
-                  <div class="flex-1 min-w-0">
-                    <div class="flex justify-between items-center">
-                      <span class="font-medium truncate">${account.source_user}</span>
-                      <span class="text-xs text-gray-500">→</span>
-                      <span class="font-medium truncate">${account.destination_user}</span>
-                    </div>
-                    <div class="flex items-center gap-2 mt-1">
-                      <progress class="progress ${statusClass} w-full h-2" value="${account.progress}" max="100"></progress>
-                      <span class="text-xs whitespace-nowrap">${statusText}</span>
-                    </div>
-                    ${errorText}
-                  </div>
-                </div>
-              `;
-            });
-
-            const summaryHtml = `<div class="flex gap-4 text-sm mb-3">
-              <span class="text-success">✓ ${completed} completed</span>
-              <span class="text-error">✗ ${failed} failed</span>
-              <span class="text-info">↻ ${syncing} syncing</span>
-              <span class="text-gray-500">○ ${validating} pending</span>
-            </div>`;
-
-            container.innerHTML = summaryHtml + html;
-
-            const allCompleted = data.accounts.every(a => a.status === 'completed' || a.status === 'failed');
-            if (allCompleted) {
-              clearInterval(this.migrationInterval);
-            }
-          },
-        }));
-
-        Alpine.data('taskProgress', (taskId) => ({
-          percent: 0,
-          folder: '',
-          msgsDone: 0,
-          msgsTotal: 0,
-          speed: '',
-          eta: 0,
-          finished: false,
-          _interval: null,
-
-          startPolling() {
-            this.fetchProgress();
-            this._interval = setInterval(() => this.fetchProgress(), 2000);
-          },
-
-          async fetchProgress() {
-            try {
-              const res = await fetch('/api/task/progress?id=' + taskId);
-              const d = await res.json();
-              if (!d.active) {
-                clearInterval(this._interval);
-                this.percent = 100;
-                this.finished = true;
-                return;
-              }
-              this.percent = d.percent || 0;
-              this.folder = d.current_folder || '';
-              this.msgsDone = d.msgs_done || 0;
-              this.msgsTotal = d.msgs_total || 0;
-              this.speed = d.speed || '';
-              this.eta = d.eta_seconds || 0;
-            } catch(e) {}
-          },
-
-          destroy() { clearInterval(this._interval); }
-        }));
-      });
-    </script>
-  </body>
+  {{template "layout_toast" .}}
+</body>
 </html>

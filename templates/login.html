@@ -1,91 +1,62 @@
 <!DOCTYPE html>
-<html lang="en">
-
+<html lang="{{.Lang}}">
 <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Monomail-Sync Login</title>
-    <link rel="stylesheet" href="/static/css/styles.css" />
-    <script src="/static/js/tailwind.js"></script>
-    <style>
-        html,
-        .navbar,
-        body,
-        thead {
-            transition: background-color .5s ease;
-        }
-    </style>
+  <title>{{t .T "login.title"}}</title>
+  {{template "layout_head_meta" .}}
 </head>
+<body class="login-shell">
+  <header class="login-topbar">
+    <div class="brand">
+      <span class="brand-mark">M</span>
+      <span>{{t .T "layout_nav.brand"}}</span>
+    </div>
+    <div class="topbar-right">
+      <div class="lang-switch lang-switch--light" role="group" aria-label="{{t .T "common.lang_switch"}}">
+        <button type="button" class="lang-btn{{if eq .Lang "tr"}} is-active{{end}}" data-lang-btn="tr">{{t .T "common.lang_tr"}}</button>
+        <button type="button" class="lang-btn{{if eq .Lang "en"}} is-active{{end}}" data-lang-btn="en">{{t .T "common.lang_en"}}</button>
+      </div>
+      <button type="button" id="theme-toggle-btn" class="btn btn-sm" aria-label="{{t .T "common.theme_toggle"}}">{{t .T "common.theme_dark"}}</button>
+    </div>
+  </header>
 
-<body>
+  <main class="login-main">
+    <section class="login-card">
+      <div>
+        <h1 class="page-title">{{t .T "login.sign_in"}}</h1>
+        <p class="page-subtitle">{{t .T "login.description"}}</p>
+      </div>
 
-    {{ template "login_navbar.html" . }}
+      {{if .IsDefaultAdmin}}
+      <div class="alert alert-warning" role="alert">
+        <span>{{t .T "login.default_creds_warning"}}</span>
+      </div>
+      {{end}}
 
-    <form action="/auth/login" method="post" class="mx-auto flex w-full max-w-sm flex-col gap-6 pt-5">
-        <div class="flex flex-col items-center">
-            <h1 class="text-3xl font-semibold">{{index . "sign_in"}}</h1>
-            <p class="text-sm">{{index . "description"}}</p>
+      {{if .Error}}
+      <div class="alert alert-danger" role="alert" id="login-error-banner">
+        <span>{{.Error}}</span>
+      </div>
+      {{end}}
+
+      <form action="/auth/login" method="post" class="form-row">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+
+        <div class="form-row">
+          <label for="login-username" class="form-label">{{t .T "login.username"}}</label>
+          <input id="login-username" name="username" type="text" class="input" autocomplete="username" required autofocus>
         </div>
-        <div class="form-group">
-            <div class="form-field">
-                <label class="form-label">{{index . "username"}}</label>
-                <input name="username" placeholder="Type here" type="text" class="input max-w-full" />
-            </div>
-            <div class="form-field">
-                <label class="form-label">{{index . "password"}}</label>
-                <div class="form-control">
-                    <input name="password" placeholder="Type here" type="password" class="input max-w-full" />
-                </div>
-            </div>
 
-            <div class="form-field">
-                <div class="form-control justify-between">
-                    <button type="submit"
-                        class="w-full bg-blue-500 hover:bg-blue-700 font-semibold text-white p-2 rounded-lg mt-4">{{index . "sign_in"}}</button>
-                </div>
-            </div>
-
+        <div class="form-row mt-sm">
+          <label for="login-password" class="form-label">{{t .T "login.password"}}</label>
+          <input id="login-password" name="password" type="password" class="input" autocomplete="current-password" required>
         </div>
-    </form>
 
-    <script>
-        var toggleDark = document.getElementById("theme-dark-toggle");
-        var toggleLight = document.getElementById("theme-light-toggle");
-
-        var storedTheme =
-            localStorage.getItem("theme") ||
-            (window.matchMedia("(prefers-color-scheme: dark)").matches
-                ? "dark"
-                : "light");
-        if (storedTheme)
-            document.documentElement.setAttribute("data-theme", storedTheme);
-        if (storedTheme === "dark") {
-            toggleDark.classList.add("dropdown-active");
-            toggleLight.classList.remove("dropdown-active");
-        } else {
-            toggleLight.classList.add("dropdown-active");
-            toggleDark.classList.remove("dropdown-active");
-        }
-
-        function darkMode() {
-            document.documentElement.setAttribute("data-theme", "dark");
-            toggleDark.classList.add("dropdown-active");
-            toggleLight.classList.remove("dropdown-active");
-            localStorage.setItem("theme", "dark");
-        }
-
-        function lightMode() {
-            document.documentElement.setAttribute("data-theme", "light");
-            toggleLight.classList.add("dropdown-active");
-            toggleDark.classList.remove("dropdown-active");
-            localStorage.setItem("theme", "light");
-        }
-
-        toggleDark.addEventListener("click", darkMode, false);
-        toggleLight.addEventListener("click", lightMode, false);
-
-
-    </script>
+        <div class="mt-md">
+          <button type="submit" class="btn btn-primary" id="login-submit-btn">{{t .T "login.submit"}}</button>
+        </div>
+      </form>
+    </section>
+  </main>
+  {{template "layout_toast" .}}
 </body>
-
 </html>

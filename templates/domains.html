@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="{{.Lang}}">
+<head>
+  <title>{{t .T "domains.title"}}</title>
+  {{template "layout_head_meta" .}}
+  <script src="/static/js/domains.js" defer></script>
+</head>
+<body>
+  {{template "layout_navbar" .}}
+  {{template "layout_domain_banner" .}}
+
+  <main class="container">
+    {{template "layout_alerts" .}}
+
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">{{t .T "layout_nav.domains"}}</h1>
+        <p class="page-subtitle">{{t .T "domains.subtitle"}}</p>
+      </div>
+      <button type="button" id="domain-new-btn" class="btn btn-primary">{{t .T "domains.add_domain"}}</button>
+    </div>
+
+    <div id="domain-test-result" class="alert hidden" role="status"></div>
+
+    <!-- Domain Cards -->
+    <section id="domains-list" class="domain-cards" aria-label="Configured domains">
+      <div class="card card-body text-muted">{{t .T "common.loading"}}</div>
+    </section>
+
+    <!-- Create / Edit Domain Form -->
+    <section class="card" id="domain-form-card">
+      <div class="card-header">
+        <h2 class="card-title" id="domain-form-title">{{t .T "domains.add_domain"}}</h2>
+        <button type="button" id="domain-form-reset-btn" class="btn btn-sm">{{t .T "common.reset"}}</button>
+      </div>
+      <div class="card-body">
+        <form id="domain-form">
+          <input type="hidden" id="dom-id" value="">
+
+          <div class="grid-2">
+            <div class="form-row">
+              <label for="dom-name" class="form-label">{{t .T "domains.name"}}</label>
+              <input id="dom-name" type="text" class="input" placeholder="{{t .T "domains.name_placeholder"}}" required>
+            </div>
+            <div class="form-row">
+              <label for="dom-display-name" class="form-label">{{t .T "domains.display_name"}}</label>
+              <input id="dom-display-name" type="text" class="input" placeholder="{{t .T "domains.display_name_placeholder"}}">
+            </div>
+          </div>
+
+          <div class="grid-2 mt-md">
+            <!-- Source Server -->
+            <div class="section-box">
+              <h3 class="section-box-title">{{t .T "domains.source_section"}}</h3>
+              <div class="form-row">
+                <label for="dom-src-provider" class="form-label">{{t .T "domains.provider_preset"}}</label>
+                <select id="dom-src-provider" class="select">
+                  {{range .Providers}}
+                  <option value="{{.Name}}" data-host="{{.Host}}" data-port="{{.Port}}" data-tls-mode="{{.TLSMode}}">{{.Name}}</option>
+                  {{end}}
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="dom-src-server" class="form-label">{{t .T "domains.imap_server"}}</label>
+                <div class="form-row-inline">
+                  <input id="dom-src-server" type="text" class="input" placeholder="imap.source.com" required>
+                  <input id="dom-src-port" type="number" min="1" max="65535" class="input" value="993" aria-label="{{t .T "domains.imap_port"}}" required>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="dom-src-tls" class="form-label">{{t .T "domains.tls_mode"}}</label>
+                <select id="dom-src-tls" class="select">
+                  <option value="tls">{{t .T "common.tls_mode_tls"}}</option>
+                  <option value="starttls">{{t .T "common.tls_mode_starttls"}}</option>
+                  <option value="none">{{t .T "common.tls_mode_none"}}</option>
+                </select>
+              </div>
+              <div id="dom-src-tls-warn" class="alert alert-warning hidden">{{t .T "common.tls_none_warning"}}</div>
+              <label class="checkbox-label">
+                <input id="dom-src-skip-tls" type="checkbox">
+                <span>{{t .T "domains.skip_tls_verify"}}</span>
+              </label>
+              <span class="form-hint">{{t .T "common.skip_tls_verify_hint"}}</span>
+              <div class="form-row">
+                <label for="dom-src-suffix" class="form-label">{{t .T "domains.account_suffix"}}</label>
+                <input id="dom-src-suffix" type="text" class="input" placeholder="{{t .T "domains.suffix_placeholder"}}">
+                <span class="form-hint">{{t .T "common.domain_suffix_hint"}}</span>
+              </div>
+            </div>
+
+            <!-- Destination Server -->
+            <div class="section-box">
+              <h3 class="section-box-title">{{t .T "domains.dest_section"}}</h3>
+              <div class="form-row">
+                <label for="dom-dst-provider" class="form-label">{{t .T "domains.provider_preset"}}</label>
+                <select id="dom-dst-provider" class="select">
+                  {{range .Providers}}
+                  <option value="{{.Name}}" data-host="{{.Host}}" data-port="{{.Port}}" data-tls-mode="{{.TLSMode}}">{{.Name}}</option>
+                  {{end}}
+                </select>
+              </div>
+              <div class="form-row">
+                <label for="dom-dst-server" class="form-label">{{t .T "domains.imap_server"}}</label>
+                <div class="form-row-inline">
+                  <input id="dom-dst-server" type="text" class="input" placeholder="imap.dest.com" required>
+                  <input id="dom-dst-port" type="number" min="1" max="65535" class="input" value="993" aria-label="{{t .T "domains.imap_port"}}" required>
+                </div>
+              </div>
+              <div class="form-row">
+                <label for="dom-dst-tls" class="form-label">{{t .T "domains.tls_mode"}}</label>
+                <select id="dom-dst-tls" class="select">
+                  <option value="tls">{{t .T "common.tls_mode_tls"}}</option>
+                  <option value="starttls">{{t .T "common.tls_mode_starttls"}}</option>
+                  <option value="none">{{t .T "common.tls_mode_none"}}</option>
+                </select>
+              </div>
+              <div id="dom-dst-tls-warn" class="alert alert-warning hidden">{{t .T "common.tls_none_warning"}}</div>
+              <label class="checkbox-label">
+                <input id="dom-dst-skip-tls" type="checkbox">
+                <span>{{t .T "domains.skip_tls_verify"}}</span>
+              </label>
+              <span class="form-hint">{{t .T "common.skip_tls_verify_hint"}}</span>
+              <div class="form-row">
+                <label for="dom-dst-suffix" class="form-label">{{t .T "domains.account_suffix"}}</label>
+                <input id="dom-dst-suffix" type="text" class="input" placeholder="{{t .T "domains.suffix_placeholder"}}">
+                <span class="form-hint">{{t .T "common.domain_suffix_hint"}}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="btn-row mt-md">
+            <button type="submit" id="domain-save-btn" class="btn btn-primary">{{t .T "common.save"}}</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  {{template "layout_toast" .}}
+</body>
+</html>

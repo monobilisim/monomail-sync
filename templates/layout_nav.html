@@ -1,0 +1,125 @@
+{{define "layout_head_meta"}}
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="csrf-token" content="{{.CSRFToken}}">
+<meta name="app-lang" content="{{.Lang}}">
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/static/css/app.css">
+<script src="/static/js/app.js"></script>
+{{end}}
+
+{{define "layout_navbar"}}
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <a href="/" class="brand">
+        <span class="brand-mark">M</span>
+        <span>{{t .T "layout_nav.brand"}}</span>
+      </a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="/" class="nav-link{{if eq .CurrentPath "/"}} is-active{{end}}">{{t .T "layout_nav.workspace"}}</a>
+        <a href="/domains" class="nav-link{{if eq .CurrentPath "/domains"}} is-active{{end}}">{{t .T "layout_nav.domains"}}</a>
+        <a href="/admin" class="nav-link{{if eq .CurrentPath "/admin"}} is-active{{end}}">{{t .T "layout_nav.admin"}}</a>
+      </nav>
+    </div>
+
+    <div class="topbar-right">
+      <div class="lang-switch" role="group" aria-label="{{t .T "common.lang_switch"}}">
+        <button type="button" class="lang-btn{{if eq .Lang "tr"}} is-active{{end}}" data-lang-btn="tr">{{t .T "common.lang_tr"}}</button>
+        <button type="button" class="lang-btn{{if eq .Lang "en"}} is-active{{end}}" data-lang-btn="en">{{t .T "common.lang_en"}}</button>
+      </div>
+      <button type="button" id="theme-toggle-btn" class="nav-btn" aria-label="{{t .T "common.theme_toggle"}}">{{t .T "common.theme_dark"}}</button>
+      {{if .Username}}
+      <span class="user-pill">{{.Username}}</span>
+      {{end}}
+      <form action="/auth/logout" method="post" id="logout-form">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <button type="submit" class="nav-btn">{{t .T "layout_nav.logout"}}</button>
+      </form>
+    </div>
+  </div>
+</header>
+{{end}}
+
+{{define "layout_domain_banner"}}
+<section
+  id="active-domain-banner"
+  class="domain-banner"
+  {{if .ActiveDomain}}
+  data-active-domain-id="{{.ActiveDomain.ID}}"
+  data-active-domain-name="{{.ActiveDomain.Name}}"
+  data-source-server="{{.ActiveDomain.SourceServer}}"
+  data-source-port="{{.ActiveDomain.SourcePort}}"
+  data-source-tls="{{.ActiveDomain.SourceTLSMode}}"
+  data-source-skip-tls="{{.ActiveDomain.SourceSkipTLSVerify}}"
+  data-source-suffix="{{.ActiveDomain.SourceDomainSuffix}}"
+  data-dest-server="{{.ActiveDomain.DestServer}}"
+  data-dest-port="{{.ActiveDomain.DestPort}}"
+  data-dest-tls="{{.ActiveDomain.DestTLSMode}}"
+  data-dest-skip-tls="{{.ActiveDomain.DestSkipTLSVerify}}"
+  data-dest-suffix="{{.ActiveDomain.DestDomainSuffix}}"
+  {{end}}>
+  <div class="domain-banner-inner">
+    <div class="domain-banner-info">
+      <div class="domain-pill">
+        <span class="domain-pill-label">{{t .T "layout_nav.active_domain_label"}}</span>
+        <span class="domain-pill-value" id="banner-domain-title">
+          {{if .ActiveDomain}}
+            {{if .ActiveDomain.DisplayName}}{{.ActiveDomain.DisplayName}} ({{.ActiveDomain.Name}}){{else}}{{.ActiveDomain.Name}}{{end}}
+          {{else}}
+            -
+          {{end}}
+        </span>
+      </div>
+
+      {{if .ActiveDomain}}
+      <div class="domain-pill">
+        <span class="domain-pill-label">{{t .T "layout_nav.direction_label"}}</span>
+        <div class="domain-path mono" id="banner-domain-path">
+          <span>{{.ActiveDomain.SourceServer}}:{{.ActiveDomain.SourcePort}} ({{tlsLabel .T .ActiveDomain.SourceTLSMode}})</span>
+          <span class="domain-path-arrow" aria-hidden="true">-&gt;</span>
+          <span>{{.ActiveDomain.DestServer}}:{{.ActiveDomain.DestPort}} ({{tlsLabel .T .ActiveDomain.DestTLSMode}})</span>
+        </div>
+      </div>
+      {{end}}
+    </div>
+
+    <div class="domain-banner-actions">
+      <label for="global-domain-switch" class="domain-switch-label">{{t .T "layout_nav.switch_domain"}}</label>
+      <select id="global-domain-switch" class="select select-compact">
+        {{range .Domains}}
+        <option value="{{.ID}}"{{if and $.ActiveDomain (eq .ID $.ActiveDomain.ID)}} selected{{end}}>
+          {{if .DisplayName}}{{.DisplayName}} ({{.Name}}){{else}}{{.Name}}{{end}}
+        </option>
+        {{end}}
+      </select>
+      {{if ne .CurrentPath "/domains"}}
+      <a href="/domains" class="btn btn-sm">{{t .T "layout_nav.manage_domains"}}</a>
+      {{end}}
+    </div>
+  </div>
+</section>
+{{end}}
+
+{{define "layout_alerts"}}
+{{if .IsDefaultAdmin}}
+<div class="alert alert-warning" id="default-admin-banner" role="alert">
+  <div class="alert-content">
+    <span>{{t .T "login.default_creds_warning"}}</span>
+  </div>
+  {{if ne .CurrentPath "/admin"}}
+  <a href="/admin" class="btn btn-sm btn-warning">{{t .T "admin.change_password_btn"}}</a>
+  {{end}}
+</div>
+{{end}}
+<div class="alert alert-info{{if not .SetupPlaceholder}} hidden{{end}}" id="setup-placeholder-banner" role="status">
+  <div class="alert-content">
+    <span>{{t .T "layout_nav.setup_warning"}}</span>
+  </div>
+  <a href="/domains" class="btn btn-sm btn-primary">{{t .T "layout_nav.setup_action"}}</a>
+</div>
+{{end}}
+
+{{define "layout_toast"}}
+<div id="toast-container" class="toast-container" aria-live="polite"></div>
+{{end}}

@@ -1,594 +1,127 @@
 <!DOCTYPE html>
-
-<html lang="en">
-
+<html lang="{{.Lang}}">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Monomail-Sync Admin</title>
-    <link rel="stylesheet" href="/static/css/styles.css" />
-    <script src="/static/js/tailwind.js"></script>
-    <script src="/static/js/htmx.min.js"
-        integrity="sha384-xcuj3WpfgjlKF+FXhSQFQ0ZNr39ln+hwjN3npfM9VBnUskLolQAcN80McRIVOPuO"
-        crossorigin="anonymous"></script>
-    <script defer src="/static/js/cdn.min.js"></script>
-
-    <style>
-        .hide {
-            display: none;
-        }
-
-        body {
-            overflow-x: hidden;
-        }
-
-        #error-notification {
-            transition: all 0.3s ease-in-out;
-        }
-
-        #error-notification.slide-out {
-            transform: translateX(110%);
-        }
-
-        html,
-        .navbar,
-        body,
-        thead {
-            transition: background-color .2s ease;
-        }
-    </style>
+  <title>{{t .T "admin.title"}}</title>
+  {{template "layout_head_meta" .}}
+  <script src="/static/js/admin.js" defer></script>
 </head>
+<body>
+  {{template "layout_navbar" .}}
 
-<!-- Admin Panel for viewing the queue and other stats -->
+  <main class="container">
+    {{template "layout_alerts" .}}
 
-<body x-data="{ model_open: '' }">
-    <!-- Header -->
-    {{template "admin_navbar.html"}}
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">{{t .T "layout_nav.admin"}}</h1>
+        <p class="page-subtitle">{{t .T "admin.subtitle"}}</p>
+      </div>
+    </div>
 
-    <!-- Dashboard Stats -->
-    <div class="container p-4 mx-auto">
-        <div class="flex justify-center">
-            <div class="grid grid-cols-5 gap-4 w-full max-w-4xl">
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-4 shadow-md cursor-pointer hover:border-gray-400 transition-colors" onclick="filterByStatus('')">
-                    <div class="text-gray-500 text-sm text-center">Total Tasks</div>
-                    <div class="text-3xl font-bold text-center" id="stat-total">-</div>
-                </div>
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-4 shadow-md cursor-pointer hover:border-green-500 transition-colors" onclick="filterByStatus('Done')">
-                    <div class="text-gray-500 text-sm text-center">Completed</div>
-                    <div class="text-3xl font-bold text-success text-center" id="stat-completed">-</div>
-                </div>
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-4 shadow-md cursor-pointer hover:border-red-500 transition-colors" onclick="filterByStatus('Error')">
-                    <div class="text-gray-500 text-sm text-center">Failed</div>
-                    <div class="text-3xl font-bold text-error text-center" id="stat-failed">-</div>
-                </div>
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-4 shadow-md cursor-pointer hover:border-yellow-500 transition-colors" onclick="filterByStatus('In Progress')">
-                    <div class="text-gray-500 text-sm text-center">In Progress</div>
-                    <div class="text-3xl font-bold text-warning text-center" id="stat-in-progress">-</div>
-                </div>
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-4 shadow-md">
-                    <div class="text-gray-500 text-sm text-center">Success Rate</div>
-                    <div class="text-3xl font-bold text-info text-center" id="stat-success-rate">-</div>
-                </div>
+    <div class="grid-2">
+      <!-- Change Admin Password -->
+      <section class="card" id="password-card">
+        <div class="card-header">
+          <h2 class="card-title">{{t .T "admin.password_section"}}</h2>
+        </div>
+        <div class="card-body">
+          <div id="password-feedback" class="alert hidden" role="status"></div>
+          <form id="change-password-form" class="form-row mt-sm">
+            <div class="form-row">
+              <label for="admin-current-password" class="form-label">{{t .T "admin.current_password"}}</label>
+              <input id="admin-current-password" type="password" class="input" autocomplete="current-password" required>
             </div>
-        </div>
-    </div>
-
-    <!-- System Info -->
-    <div class="container p-4 mx-auto">
-        <div class="flex justify-center">
-            <div class="grid grid-cols-4 gap-4 w-full max-w-4xl">
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-3 shadow-md">
-                    <div class="text-gray-500 text-xs text-center">Version</div>
-                    <div class="text-xl font-bold text-center" id="sys-version">-</div>
-                </div>
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-3 shadow-md">
-                    <div class="text-gray-500 text-xs text-center">Uptime</div>
-                    <div class="text-xl font-bold text-center" id="sys-uptime">-</div>
-                </div>
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-3 shadow-md">
-                    <div class="text-gray-500 text-xs text-center">Memory</div>
-                    <div class="text-xl font-bold text-center" id="sys-memory">- MB</div>
-                </div>
-                <div class="bg-backgroundSecondary border border-border rounded-lg p-3 shadow-md">
-                    <div class="text-gray-500 text-xs text-center">Goroutines</div>
-                    <div class="text-xl font-bold text-center" id="sys-goroutines">-</div>
-                </div>
+            <div class="form-row mt-sm">
+              <label for="admin-new-password" class="form-label">{{t .T "admin.new_password"}}</label>
+              <input id="admin-new-password" type="password" class="input" autocomplete="new-password" minlength="8" maxlength="72" required>
             </div>
+            <div class="form-row mt-sm">
+              <label for="admin-confirm-password" class="form-label">{{t .T "admin.confirm_password"}}</label>
+              <input id="admin-confirm-password" type="password" class="input" autocomplete="new-password" minlength="8" maxlength="72" required>
+            </div>
+            <div class="btn-row mt-md">
+              <button type="submit" id="change-password-btn" class="btn btn-primary">{{t .T "admin.change_password_btn"}}</button>
+            </div>
+          </form>
         </div>
-    </div>
+      </section>
 
-    <!-- Settings Section -->
-    <div class="container p-4 mx-auto">
-        <div class="bg-backgroundSecondary border border-border rounded-lg p-4 shadow-md">
-            <h2 class="text-2xl font-semibold mb-4">IMAP Settings</h2>
-            <form id="settings-form" class="grid gap-4">
-                <div class="grid grid-cols-2 gap-6">
-                    <!-- Source Settings -->
-                    <div class="space-y-4">
-                        <h3 class="text-lg font-semibold border-b pb-2">Source</h3>
-                        <div>
-                            <label class="block font-semibold">Provider</label>
-                            <select id="source_provider" class="select select-bordered w-full" onchange="updateSourceFromProvider()">
-                                <option value="Custom">Custom</option>
-                                <option value="Gmail">Gmail</option>
-                                <option value="Google Workspace">Google Workspace</option>
-                                <option value="Outlook">Outlook</option>
-                                <option value="Yahoo">Yahoo</option>
-                                <option value="Yandex">Yandex</option>
-                                <option value="Zoho Mail">Zoho Mail</option>
-                                <option value="iCloud">iCloud</option>
-                                <option value="GMX">GMX</option>
-                                <option value="ProtonMail">ProtonMail</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label class="block font-semibold">Server</label>
-                            <input type="text" id="source_server" class="input max-w-full" value="{{.Settings.SourceServer}}">
-                        </div>
-                        <div>
-                            <label class="block font-semibold">Account Prefix</label>
-                            <input type="text" id="source_account_prefix" class="input max-w-full" value="{{.Settings.SourceAccountPrefix}}">
-                        </div>
-                        <div class="flex items-center gap-2">
-                            <input type="checkbox" id="source_use_tls" class="checkbox" {{if .Settings.SourceUseTLS}}checked{{end}}>
-                            <label for="source_use_tls">Use TLS/SSL</label>
-                        </div>
-                    </div>
-                    <!-- Destination Settings -->
-                    <div class="space-y-4">
-                        <h3 class="text-lg font-semibold border-b pb-2">Destination</h3>
-                        <div>
-                            <label class="block font-semibold">Provider</label>
-                            <select id="destination_provider" class="select select-bordered w-full" onchange="updateDestinationFromProvider()">
-                                <option value="Custom">Custom</option>
-                                <option value="Gmail">Gmail</option>
-                                <option value="Google Workspace">Google Workspace</option>
-                                <option value="Outlook">Outlook</option>
-                                <option value="Yahoo">Yahoo</option>
-                                <option value="Yandex">Yandex</option>
-                                <option value="Zoho Mail">Zoho Mail</option>
-                                <option value="iCloud">iCloud</option>
-                                <option value="GMX">GMX</option>
-                                <option value="ProtonMail">ProtonMail</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label class="block font-semibold">Server</label>
-                            <input type="text" id="destination_server" class="input max-w-full" value="{{.Settings.DestinationServer}}">
-                        </div>
-                        <div>
-                            <label class="block font-semibold">Account Prefix</label>
-                            <input type="text" id="destination_account_prefix" class="input max-w-full" value="{{.Settings.DestinationAccountPrefix}}">
-                        </div>
-                        <div class="flex items-center gap-2">
-                            <input type="checkbox" id="destination_use_tls" class="checkbox" {{if .Settings.DestinationUseTLS}}checked{{end}}>
-                            <label for="destination_use_tls">Use TLS/SSL</label>
-                        </div>
-                    </div>
-                </div>
-                <div class="mt-4">
-                    <button type="submit" class="btn btn-primary">Save Settings</button>
-                </div>
-            </form>
+      <!-- System Health & Security -->
+      <section class="card" id="system-card">
+        <div class="card-header">
+          <h2 class="card-title">{{t .T "admin.system_section"}}</h2>
+          <button type="button" id="refresh-system-btn" class="btn btn-sm">{{t .T "common.refresh"}}</button>
         </div>
-    </div>
-
-    <!-- Table for showing the queue -->
-    <div class="container p-4 mx-auto flex gap-4">
-        <div class=" flex w-full overflow-x-auto flex-col">
-            <h2 class="text-4xl m-2">{{index .Data "queue"}}</h2>
-
-            <!-- Page controls -->
-            <div id="pagination" class="pagination m-2" hx-get="/api/pagination?page=1" hx-trigger="load"></div>
-
-            <table class="table-hover table-compact table" id="queue-table" hx-get="/api/queue?page=1" hx-trigger="load"
-                hx-target="#table-body" hx-swap-oob="innerHTML transition:true">
-                <thead>
-                    <tr>
-                        <th>{{index .Data "index"}}</th>
-                        <th>{{index .Data "source_server"}}</th>
-                        <th>{{index .Data "source_account"}}</th>
-                        <th>{{index .Data "dest_server"}}</th>
-                        <th>{{index .Data "dest_account"}}</th>
-                        <th>{{index .Data "status"}}</th>
-                        <th>{{index .Data "actions"}}</th>
-                    </tr>
-                </thead>
-                <tbody id="table-body" hx-boost="true" hx-get="/api/queue?page=1"
-                    hx-swap="innerHTML transition:true" hx-trigger="every 2s">
-                </tbody>
+        <div class="card-body">
+          <div class="table-wrap">
+            <table class="data-table">
+              <tbody id="system-info-tbody">
+                <tr><td class="text-muted">{{t .T "common.loading"}}</td></tr>
+              </tbody>
             </table>
+          </div>
         </div>
+      </section>
     </div>
 
-    <!-- Sessions & Audit Log Section -->
-    <div class="container p-4 mx-auto">
-        <div class="tabs tabs-boxed mb-4">
-            <a class="tab" onclick="showTab('sessions')">Sessions</a>
-            <a class="tab" onclick="showTab('audit')">Audit Log</a>
+    <!-- Active Sessions -->
+    <section class="card" id="sessions-card">
+      <div class="card-header">
+        <h2 class="card-title">{{t .T "admin.sessions_section"}}</h2>
+        <div class="btn-row">
+          <button type="button" id="refresh-sessions-btn" class="btn btn-sm">{{t .T "common.refresh"}}</button>
+          <button type="button" id="terminate-all-sessions-btn" class="btn btn-sm btn-danger">{{t .T "admin.terminate_all"}}</button>
         </div>
-
-        <!-- Sessions Panel -->
-        <div id="sessions-panel" class="bg-backgroundSecondary border border-border rounded-lg p-4 shadow-md">
-            <div class="flex justify-between items-center mb-4">
-                <h3 class="text-xl font-semibold">Active Sessions</h3>
-                <button onclick="terminateAllSessions()" class="btn btn-error btn-sm">Terminate All</button>
-            </div>
-            <div id="sessions-list" class="space-y-2">
-                <p class="text-gray-500">Loading...</p>
-            </div>
+      </div>
+      <div class="card-body">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>{{t .T "admin.session_user"}}</th>
+                <th>{{t .T "admin.session_ip"}}</th>
+                <th>{{t .T "admin.session_agent"}}</th>
+                <th>{{t .T "admin.session_created"}}</th>
+                <th>{{t .T "admin.session_last_activity"}}</th>
+                <th>{{t .T "common.status"}}</th>
+                <th>{{t .T "common.actions"}}</th>
+              </tr>
+            </thead>
+            <tbody id="sessions-tbody">
+              <tr><td colspan="7" class="text-muted">{{t .T "common.loading"}}</td></tr>
+            </tbody>
+          </table>
         </div>
+      </div>
+    </section>
 
-        <!-- Audit Log Panel -->
-        <div id="audit-panel" class="bg-backgroundSecondary border border-border rounded-lg p-4 shadow-md" style="display: none;">
-            <h3 class="text-xl font-semibold mb-4">Audit Log</h3>
-            <div id="audit-list" class="space-y-2 max-h-96 overflow-y-auto">
-                <p class="text-gray-500">Loading...</p>
-            </div>
+    <!-- Audit Log -->
+    <section class="card" id="audit-card">
+      <div class="card-header">
+        <h2 class="card-title">{{t .T "admin.audit_section"}}</h2>
+        <button type="button" id="refresh-audit-btn" class="btn btn-sm">{{t .T "common.refresh"}}</button>
+      </div>
+      <div class="card-body">
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>{{t .T "admin.audit_time"}}</th>
+                <th>{{t .T "admin.audit_user"}}</th>
+                <th>{{t .T "admin.audit_action"}}</th>
+                <th>{{t .T "admin.audit_details"}}</th>
+                <th>{{t .T "admin.audit_ip"}}</th>
+              </tr>
+            </thead>
+            <tbody id="audit-tbody">
+              <tr><td colspan="5" class="text-muted">{{t .T "common.loading"}}</td></tr>
+            </tbody>
+          </table>
         </div>
-    </div>
+      </div>
+    </section>
+  </main>
 
-
-    <div class="modal w-screen" id="detailsmodal" :class="model_open ? 'visible opacity-100' : '' ">
-        {{ template "log_window.html"}}
-    </div>
-
-    <!-- Error notification -->
-    <div class="alert alert-error max-w-sm absolute top-0 right-0 mt-4 mr-4 cursor-pointer slide-out"
-        id="error-notification">
-        <svg width="48" height="48" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path fill-rule="evenodd" clip-rule="evenodd"
-                d="M24 4C12.96 4 4 12.96 4 24C4 35.04 12.96 44 24 44C35.04 44 44 35.04 44 24C44 12.96 35.04 4 24 4ZM24 26C22.9 26 22 25.1 22 24V16C22 14.9 22.9 14 24 14C25.1 14 26 14.9 26 16V24C26 25.1 25.1 26 24 26ZM26 34H22V30H26V34Z"
-                fill="#E92C2C" />
-        </svg>
-        <div class="flex w-full justify-between">
-            <div class="flex flex-col">
-                <span>Error</span>
-                <span class="text-content2">Long sample text</span>
-            </div>
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path fill-rule="evenodd" clip-rule="evenodd"
-                    d="M18.3007 5.71C17.9107 5.32 17.2807 5.32 16.8907 5.71L12.0007 10.59L7.1107 5.7C6.7207 5.31 6.0907 5.31 5.7007 5.7C5.3107 6.09 5.3107 6.72 5.7007 7.11L10.5907 12L5.7007 16.89C5.3107 17.28 5.3107 17.91 5.7007 18.3C6.0907 18.69 6.7207 18.69 7.1107 18.3L12.0007 13.41L16.8907 18.3C17.2807 18.69 17.9107 18.69 18.3007 18.3C18.6907 17.91 18.6907 17.28 18.3007 16.89L13.4107 12L18.3007 7.11C18.6807 6.73 18.6807 6.09 18.3007 5.71Z"
-                    fill="#969696" />
-            </svg>
-        </div>
-    </div>
-
-    <script>
-        const providers = {
-            "Custom": { host: "", port: 993, useTLS: false },
-            "Gmail": { host: "imap.gmail.com", port: 993, useTLS: true },
-            "Google Workspace": { host: "imap.gmail.com", port: 993, useTLS: true },
-            "Outlook": { host: "outlook.office365.com", port: 993, useTLS: true },
-            "Yahoo": { host: "imap.mail.yahoo.com", port: 993, useTLS: true },
-            "Yandex": { host: "imap.yandex.com", port: 993, useTLS: true },
-            "Zoho Mail": { host: "imap.zoho.com", port: 993, useTLS: true },
-            "iCloud": { host: "imap.mail.me.com", port: 993, useTLS: true },
-            "GMX": { host: "imap.gmx.com", port: 993, useTLS: true },
-            "ProtonMail": { host: "127.0.0.1", port: 1143, useTLS: false }
-        };
-
-        function updateSourceFromProvider() {
-            const select = document.getElementById('source_provider');
-            const provider = providers[select.value];
-            if (select.value === 'Custom') {
-                document.getElementById('source_server').value = '';
-                document.getElementById('source_use_tls').checked = false;
-            } else {
-                document.getElementById('source_server').value = provider.host + ":" + provider.port;
-                document.getElementById('source_use_tls').checked = provider.useTLS;
-            }
-        }
-
-        function updateDestinationFromProvider() {
-            const select = document.getElementById('destination_provider');
-            const provider = providers[select.value];
-            if (select.value === 'Custom') {
-                document.getElementById('destination_server').value = '';
-                document.getElementById('destination_use_tls').checked = false;
-            } else {
-                document.getElementById('destination_server').value = provider.host + ":" + provider.port;
-                document.getElementById('destination_use_tls').checked = provider.useTLS;
-            }
-        }
-
-        document.getElementById('settings-form').addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const settings = {
-                SourceServer: document.getElementById('source_server').value,
-                SourceAccountPrefix: document.getElementById('source_account_prefix').value,
-                SourceUseTLS: document.getElementById('source_use_tls').checked,
-                DestinationServer: document.getElementById('destination_server').value,
-                DestinationAccountPrefix: document.getElementById('destination_account_prefix').value,
-                DestinationUseTLS: document.getElementById('destination_use_tls').checked,
-            };
-            
-            const response = await fetch('/api/settings', {
-                method: 'PUT',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify(settings)
-            });
-            
-            if (response.ok) {
-                alert('Settings saved successfully');
-            } else {
-                alert('Error saving settings');
-            }
-        });
-
-        async function fetchStats() {
-            try {
-                const response = await fetch('/api/stats');
-                const stats = await response.json();
-                document.getElementById('stat-total').textContent = stats.total_tasks || 0;
-                document.getElementById('stat-completed').textContent = stats.completed_tasks || 0;
-                document.getElementById('stat-failed').textContent = stats.failed_tasks || 0;
-                document.getElementById('stat-in-progress').textContent = stats.in_progress_tasks || 0;
-                document.getElementById('stat-success-rate').textContent = (stats.success_rate || 0).toFixed(1) + '%';
-            } catch (e) {
-                console.error('Error fetching stats:', e);
-            }
-        }
-
-        async function fetchSystemInfo() {
-            try {
-                const response = await fetch('/api/system');
-                const sys = await response.json();
-                document.getElementById('sys-version').textContent = sys.version || '-';
-                document.getElementById('sys-uptime').textContent = sys.uptime || '-';
-                document.getElementById('sys-memory').textContent = (sys.memory_alloc || 0) + ' MB';
-                document.getElementById('sys-goroutines').textContent = sys.goroutines || '-';
-            } catch (e) {
-                console.error('Error fetching system info:', e);
-            }
-        }
-
-        fetchStats();
-        fetchSystemInfo();
-        setInterval(fetchStats, 5000);
-        setInterval(fetchSystemInfo, 10000);
-
-        function showTab(tabName) {
-            document.getElementById('sessions-panel').style.display = tabName === 'sessions' ? 'block' : 'none';
-            document.getElementById('audit-panel').style.display = tabName === 'audit' ? 'block' : 'none';
-        }
-
-        async function fetchSessions() {
-            try {
-                const response = await fetch('/api/sessions');
-                const sessions = await response.json();
-                const container = document.getElementById('sessions-list');
-                
-                if (sessions.length === 0) {
-                    container.innerHTML = '<p class="text-gray-500">No active sessions</p>';
-                    return;
-                }
-
-                let html = '';
-                sessions.forEach(s => {
-                    const created = new Date(s.created_at * 1000).toLocaleString();
-                    const lastActivity = new Date(s.last_activity * 1000).toLocaleString();
-                    html += `
-                        <div class="flex items-center justify-between p-3 bg-base rounded-lg border border-border">
-                            <div>
-                                <div class="font-semibold">${s.user}</div>
-                                <div class="text-sm text-gray-500">IP: ${s.ip_address}</div>
-                                <div class="text-xs text-gray-400">Last activity: ${lastActivity}</div>
-                            </div>
-                            <button onclick="terminateSession(${s.id})" class="btn btn-error btn-sm">Terminate</button>
-                        </div>
-                    `;
-                });
-                container.innerHTML = html;
-            } catch (e) {
-                console.error('Error fetching sessions:', e);
-            }
-        }
-
-        async function terminateSession(id) {
-            if (!confirm('Terminate this session?')) return;
-            try {
-                await fetch('/api/sessions/' + id + '/terminate', { method: 'POST' });
-                fetchSessions();
-            } catch (e) {
-                alert('Error terminating session');
-            }
-        }
-
-        async function terminateAllSessions() {
-            if (!confirm('Terminate all sessions?')) return;
-            try {
-                await fetch('/api/sessions/terminate-all', { method: 'POST' });
-                fetchSessions();
-            } catch (e) {
-                alert('Error terminating sessions');
-            }
-        }
-
-        async function fetchAuditLog() {
-            try {
-                const response = await fetch('/api/audit');
-                const logs = await response.json();
-                const container = document.getElementById('audit-list');
-                
-                if (logs.length === 0) {
-                    container.innerHTML = '<p class="text-gray-500">No audit logs</p>';
-                    return;
-                }
-
-                let html = '';
-                logs.forEach(l => {
-                    const date = new Date(l.created_at * 1000).toLocaleString();
-                    html += `
-                        <div class="p-3 bg-base rounded-lg border border-border">
-                            <div class="flex justify-between">
-                                <span class="font-semibold">${l.action}</span>
-                                <span class="text-xs text-gray-500">${date}</span>
-                            </div>
-                            <div class="text-sm">User: ${l.user} | IP: ${l.ip_address}</div>
-                            <div class="text-xs text-gray-400">${l.details || ''}</div>
-                        </div>
-                    `;
-                });
-                container.innerHTML = html;
-            } catch (e) {
-                console.error('Error fetching audit log:', e);
-            }
-        }
-
-        fetchSessions();
-        fetchAuditLog();
-        setInterval(fetchSessions, 10000);
-
-        var toggleDark = document.getElementById("theme-dark-toggle");
-        var toggleLight = document.getElementById("theme-light-toggle");
-
-        var storedTheme =
-            localStorage.getItem("theme") ||
-            (window.matchMedia("(prefers-color-scheme: dark)").matches
-                ? "dark"
-                : "light");
-        if (storedTheme)
-            document.documentElement.setAttribute("data-theme", storedTheme);
-        if (storedTheme === "dark") {
-            toggleDark.classList.add("dropdown-active");
-            toggleLight.classList.remove("dropdown-active");
-        } else {
-            toggleLight.classList.add("dropdown-active");
-            toggleDark.classList.remove("dropdown-active");
-        }
-
-        function darkMode() {
-            document.documentElement.setAttribute("data-theme", "dark");
-            toggleDark.classList.add("dropdown-active");
-            toggleLight.classList.remove("dropdown-active");
-            localStorage.setItem("theme", "dark");
-        }
-
-        function lightMode() {
-            document.documentElement.setAttribute("data-theme", "light");
-            toggleLight.classList.add("dropdown-active");
-            toggleDark.classList.remove("dropdown-active");
-            localStorage.setItem("theme", "light");
-        }
-
-        toggleDark.addEventListener("click", darkMode, false);
-        toggleLight.addEventListener("click", lightMode, false);
-
-
-        let currentBtn = null;
-
-        const updateButtons = (buttons) => {
-            buttons.forEach((button) => {
-                if (!button.id.startsWith('sync')) {
-                    return;
-                }
-                button.addEventListener('click', () => {
-                    if (currentBtn) {
-                        currentBtn.classList.remove('btn-primary');
-                    }
-                    button.classList.add('btn-primary');
-                    currentBtn = button;
-                    let currentBtnIndex = button.id.replace('sync', '');
-                    htmx.ajax('GET', `/api/pagination?page=${currentBtnIndex}`, '#pagination');
-                });
-            });
-        };
-
-        const listener = htmx.on('htmx:afterSwap', (evt) => {
-            const buttons = document.querySelectorAll('.btn');
-            updateButtons(buttons);
-        });
-
-        var searchInput = document.getElementById("search-input");
-
-        function filterByStatus(status) {
-            var searchInput = document.getElementById("search-input");
-            var table = document.getElementById("table-body");
-            if (status) {
-                searchInput.value = status;
-                table.removeAttribute("hx-trigger");
-                htmx.ajax('POST', '/api/search?page=1&exact=false', {target: '#table-body', swap: 'innerHTML transition:true', values: {'search-input': status}});
-                htmx.process(table);
-            } else {
-                searchInput.value = '';
-                table.setAttribute("hx-trigger", "every 2s");
-                htmx.process(table);
-            }
-        }
-
-        function updateHxTrigger() {
-            var table = document.getElementById("table-body");
-            if (searchInput.value) {
-                table.removeAttribute("hx-trigger");
-                htmx.process(table);
-            } else {
-                table.setAttribute("hx-trigger", "every 2s");
-                htmx.process(table);
-            }
-        }
-
-        function hideNotification() {
-            var notification = document.getElementById("error-notification");
-            notification.classList.add("slide-out");
-            setTimeout(function () {
-                notification.classList.add("hide");
-            }, 500);
-        }
-
-        function attachEventListeners() {
-            var notification = document.getElementById("error-notification");
-            notification.addEventListener("click", hideNotification);
-        }
-
-        document.addEventListener("htmx:afterSwap", function (event) {
-            if (event.detail.target.id === "error-notification") {
-                attachEventListeners();
-            }
-        });
-
-
-        document.addEventListener('alpine:init', () => {
-            Alpine.data('taskProgress', (taskId) => ({
-                percent: 0,
-                folder: '',
-                msgsDone: 0,
-                msgsTotal: 0,
-                speed: '',
-                eta: 0,
-                finished: false,
-                _interval: null,
-
-                startPolling() {
-                    this.fetchProgress();
-                    this._interval = setInterval(() => this.fetchProgress(), 2000);
-                },
-
-                async fetchProgress() {
-                    try {
-                        const res = await fetch('/api/task/progress?id=' + taskId);
-                        const d = await res.json();
-                        if (!d.active) {
-                            clearInterval(this._interval);
-                            this.percent = 100;
-                            this.finished = true;
-                            fetchStats();
-                            return;
-                        }
-                        this.percent = d.percent || 0;
-                        this.folder = d.current_folder || '';
-                        this.msgsDone = d.msgs_done || 0;
-                        this.msgsTotal = d.msgs_total || 0;
-                        this.speed = d.speed || '';
-                        this.eta = d.eta_seconds || 0;
-                    } catch(e) {}
-                },
-
-                destroy() { clearInterval(this._interval); }
-            }));
-        });
-    </script>
-
+  {{template "layout_toast" .}}
 </body>
-
 </html>
