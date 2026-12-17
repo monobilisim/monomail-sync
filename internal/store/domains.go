@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"imap-sync/internal/model"
 )
@@ -35,6 +37,7 @@ const domainSelectCols = `
 	COALESCE(dest_tls_mode, 'tls'),
 	COALESCE(dest_skip_tls_verify, 0),
 	COALESCE(dest_domain_suffix, ''),
+	COALESCE(dest_dav_url, ''),
 	COALESCE(is_active, 0),
 	COALESCE(created_at, 0),
 	COALESCE(updated_at, 0)`
@@ -63,6 +66,7 @@ func scanDomain(sc domainScanner) (*model.Domain, error) {
 		&dstMode,
 		&dstSkip,
 		&d.DestDomainSuffix,
+		&d.DestDAVURL,
 		&active,
 		&d.CreatedAt,
 		&d.UpdatedAt,
@@ -82,6 +86,35 @@ func scanDomain(sc domainScanner) (*model.Domain, error) {
 	d.DestSkipTLSVerify = dstSkip == 1
 	d.IsActive = active == 1
 	return &d, nil
+}
+
+func ValidateDAVURL(raw string) (string, error) {
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("%w: DAV URL contains control characters", ErrInvalidInput)
+		}
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.IndexFunc(trimmed, unicode.IsSpace) >= 0 {
+		return "", fmt.Errorf("%w: DAV URL must not contain whitespace", ErrInvalidInput)
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid DAV URL: %v", ErrInvalidInput, err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return "", fmt.Errorf("%w: DAV URL must use https://", ErrInvalidInput)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("%w: DAV URL must not include embedded credentials", ErrInvalidInput)
+	}
+	if u.Host == "" || u.Hostname() == "" {
+		return "", fmt.Errorf("%w: DAV URL must include a valid host", ErrInvalidInput)
+	}
+	return trimmed, nil
 }
 
 func normalizeDomainInput(d *model.Domain) error {
@@ -118,6 +151,11 @@ func normalizeDomainInput(d *model.Domain) error {
 	}
 	d.DestServer, d.DestPort, d.DestTLSMode = normalizeServerAndTLS(d.DestServer, d.DestPort, dstTLSMode, true)
 	d.DestDomainSuffix = strings.TrimSpace(d.DestDomainSuffix)
+	davURL, err := ValidateDAVURL(d.DestDAVURL)
+	if err != nil {
+		return err
+	}
+	d.DestDAVURL = davURL
 	return nil
 }
 
@@ -212,12 +250,12 @@ func (s *Store) CreateDomain(ctx context.Context, d *model.Domain) (*model.Domai
 		INSERT INTO Domains(
 			name, display_name,
 			source_provider, source_server, source_port, source_tls_mode, source_skip_tls_verify, source_domain_suffix,
-			dest_provider, dest_server, dest_port, dest_tls_mode, dest_skip_tls_verify, dest_domain_suffix,
+			dest_provider, dest_server, dest_port, dest_tls_mode, dest_skip_tls_verify, dest_domain_suffix, dest_dav_url,
 			is_active, created_at, updated_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		d.Name, d.DisplayName,
 		d.SourceProvider, d.SourceServer, d.SourcePort, string(d.SourceTLSMode), boolToInt(d.SourceSkipTLSVerify), d.SourceDomainSuffix,
-		d.DestProvider, d.DestServer, d.DestPort, string(d.DestTLSMode), boolToInt(d.DestSkipTLSVerify), d.DestDomainSuffix,
+		d.DestProvider, d.DestServer, d.DestPort, string(d.DestTLSMode), boolToInt(d.DestSkipTLSVerify), d.DestDomainSuffix, d.DestDAVURL,
 		boolToInt(d.IsActive), d.CreatedAt, d.UpdatedAt,
 	)
 	if err != nil {
@@ -280,12 +318,12 @@ func (s *Store) UpdateDomain(ctx context.Context, d *model.Domain) (*model.Domai
 		UPDATE Domains SET
 			name = ?, display_name = ?,
 			source_provider = ?, source_server = ?, source_port = ?, source_tls_mode = ?, source_skip_tls_verify = ?, source_domain_suffix = ?,
-			dest_provider = ?, dest_server = ?, dest_port = ?, dest_tls_mode = ?, dest_skip_tls_verify = ?, dest_domain_suffix = ?,
+			dest_provider = ?, dest_server = ?, dest_port = ?, dest_tls_mode = ?, dest_skip_tls_verify = ?, dest_domain_suffix = ?, dest_dav_url = ?,
 			is_active = ?, updated_at = ?
 		WHERE id = ?`,
 		d.Name, d.DisplayName,
 		d.SourceProvider, d.SourceServer, d.SourcePort, string(d.SourceTLSMode), boolToInt(d.SourceSkipTLSVerify), d.SourceDomainSuffix,
-		d.DestProvider, d.DestServer, d.DestPort, string(d.DestTLSMode), boolToInt(d.DestSkipTLSVerify), d.DestDomainSuffix,
+		d.DestProvider, d.DestServer, d.DestPort, string(d.DestTLSMode), boolToInt(d.DestSkipTLSVerify), d.DestDomainSuffix, d.DestDAVURL,
 		boolToInt(activeVal), now, d.ID,
 	); err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "unique") {

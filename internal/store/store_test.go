@@ -323,6 +323,7 @@ func TestDomainCRUDGuardsAndSetNull(t *testing.T) {
 		SourcePassword:      "secret1",
 		DestinationAccount:  "ali@newbeta.org",
 		DestinationPassword: "secret2",
+		SyncMail:            true,
 	})
 	if err != nil {
 		t.Fatalf("CreateTask: %v", err)
@@ -380,9 +381,9 @@ func TestTasksBulkRollupAndStats(t *testing.T) {
 		Name:      "Finance Batch",
 		CreatedBy: "admin",
 	}, []model.Task{
-		{SourceAccount: "u1@example.com", SourcePassword: "p1", DestinationAccount: "u1@dest.example.com", DestinationPassword: "p2"},
-		{SourceAccount: "u2@example.com", SourcePassword: "p1", DestinationAccount: "u2@dest.example.com", DestinationPassword: "p2"},
-		{SourceAccount: "u3@example.com", SourcePassword: "p1", DestinationAccount: "u3@dest.example.com", DestinationPassword: "p2"},
+		{SourceAccount: "u1@example.com", SourcePassword: "p1", DestinationAccount: "u1@dest.example.com", DestinationPassword: "p2", SyncMail: true},
+		{SourceAccount: "u2@example.com", SourcePassword: "p1", DestinationAccount: "u2@dest.example.com", DestinationPassword: "p2", SyncMail: true},
+		{SourceAccount: "u3@example.com", SourcePassword: "p1", DestinationAccount: "u3@dest.example.com", DestinationPassword: "p2", SyncMail: true},
 	})
 	if err != nil {
 		t.Fatalf("CreateBulkJob: %v", err)
@@ -592,5 +593,165 @@ func TestIsDefaultAdminActiveCached(t *testing.T) {
 	defer s2.Close()
 	if s2.IsDefaultAdminActive(ctx, "admin") {
 		t.Fatalf("expected IsDefaultAdminActive to remain false after re-open")
+	}
+}
+
+func TestDomainDestDAVURLPersistenceAndValidation(t *testing.T) {
+	dbPath := setupTestEnv(t, "admin")
+	ctx := context.Background()
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	dom, err := s.CreateDomain(ctx, &model.Domain{
+		Name:          "dav.example.com",
+		SourceServer:  "ews.example.com",
+		SourcePort:    443,
+		SourceTLSMode: model.TLSModeEWS,
+		DestServer:    "mail.example.com",
+		DestPort:      993,
+		DestTLSMode:   model.TLSModeTLS,
+		DestDAVURL:    "https://mail.example.com/dav/",
+	})
+	if err != nil {
+		t.Fatalf("CreateDomain with valid DestDAVURL: %v", err)
+	}
+	got, err := s.GetDomain(ctx, dom.ID)
+	if err != nil {
+		t.Fatalf("GetDomain: %v", err)
+	}
+	if got.DestDAVURL != "https://mail.example.com/dav/" {
+		t.Fatalf("expected DestDAVURL %q, got %q", "https://mail.example.com/dav/", got.DestDAVURL)
+	}
+
+	invalidCases := []struct {
+		name string
+		url  string
+	}{
+		{"http scheme", "http://mail.example.com/dav/"},
+		{"embedded creds", "https://user:pass@mail.example.com/dav/"},
+		{"whitespace", "https://mail.example.com/dav path"},
+		{"control char", "https://mail.example.com/dav/\x00"},
+	}
+	for _, tc := range invalidCases {
+		_, err := s.CreateDomain(ctx, &model.Domain{
+			Name:       "bad-" + tc.name + ".example.com",
+			DestDAVURL: tc.url,
+		})
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("%s: expected ErrInvalidInput, got %v", tc.name, err)
+		}
+	}
+
+	got.DestDAVURL = ""
+	updated, err := s.UpdateDomain(ctx, got)
+	if err != nil {
+		t.Fatalf("UpdateDomain clear DestDAVURL: %v", err)
+	}
+	if updated.DestDAVURL != "" {
+		t.Fatalf("expected empty DestDAVURL after update, got %q", updated.DestDAVURL)
+	}
+	reloaded, err := s.GetDomain(ctx, dom.ID)
+	if err != nil {
+		t.Fatalf("GetDomain after update: %v", err)
+	}
+	if reloaded.DestDAVURL != "" {
+		t.Fatalf("expected persisted empty DestDAVURL, got %q", reloaded.DestDAVURL)
+	}
+}
+
+func TestTaskSyncScopePersistenceRetryAndComplete(t *testing.T) {
+	dbPath := setupTestEnv(t, "admin")
+	ctx := context.Background()
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+
+	ewsDom, err := s.CreateDomain(ctx, &model.Domain{
+		Name:          "ews.example.com",
+		SourceServer:  "ews.example.com",
+		SourcePort:    443,
+		SourceTLSMode: model.TLSModeEWS,
+		DestServer:    "imap.example.com",
+		DestPort:      993,
+		DestTLSMode:   model.TLSModeTLS,
+		DestDAVURL:    "https://dav.example.com/dav/",
+	})
+	if err != nil {
+		t.Fatalf("CreateDomain: %v", err)
+	}
+
+	task, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &ewsDom.ID,
+		SourceAccount:       "ali@ews.example.com",
+		SourcePassword:      "secret1",
+		DestinationAccount:  "ali@imap.example.com",
+		DestinationPassword: "secret2",
+		SyncMail:            false,
+		SyncCalendar:        true,
+		SyncContacts:        true,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask EWS calendar+contacts: %v", err)
+	}
+	if task.SyncMail || !task.SyncCalendar || !task.SyncContacts {
+		t.Fatalf("unexpected sync scopes: mail=%v cal=%v contacts=%v", task.SyncMail, task.SyncCalendar, task.SyncContacts)
+	}
+	if task.DestDAVURL != "https://dav.example.com/dav/" {
+		t.Fatalf("expected inherited DestDAVURL %q, got %q", "https://dav.example.com/dav/", task.DestDAVURL)
+	}
+
+	if _, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &ewsDom.ID,
+		SourceAccount:       "none@ews.example.com",
+		SourcePassword:      "secret1",
+		DestinationAccount:  "none@imap.example.com",
+		DestinationPassword: "secret2",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when all scopes false, got %v", err)
+	}
+
+	if _, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &ewsDom.ID,
+		SourceAccount:       "tls@example.com",
+		SourceServer:        "imap.example.com",
+		SourcePort:          993,
+		SourceTLSMode:       model.TLSModeTLS,
+		SourcePassword:      "secret1",
+		DestinationAccount:  "tls@imap.example.com",
+		DestinationPassword: "secret2",
+		SyncCalendar:        true,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput when TLSModeTLS with SyncCalendar, got %v", err)
+	}
+
+	if err := s.CompleteTaskWithCounts(ctx, task.ID, model.TaskStatusDone, model.TaskPhaseCompleted, 10, 7, 4, 4096, "", "", "", nil); err != nil {
+		t.Fatalf("CompleteTaskWithCounts: %v", err)
+	}
+	completed, err := s.GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("GetTask after complete: %v", err)
+	}
+	if completed.MessagesCopied != 10 || completed.CalendarEventsCopied != 7 || completed.ContactsCopied != 4 || completed.BytesTransferred != 4096 {
+		t.Fatalf("unexpected counts after CompleteTaskWithCounts: msgs=%d cal=%d contacts=%d bytes=%d",
+			completed.MessagesCopied, completed.CalendarEventsCopied, completed.ContactsCopied, completed.BytesTransferred)
+	}
+
+	retried, err := s.RetryTask(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("RetryTask: %v", err)
+	}
+	if retried.CalendarEventsCopied != 0 || retried.ContactsCopied != 0 || retried.MessagesCopied != 0 {
+		t.Fatalf("expected counts reset on RetryTask, got msgs=%d cal=%d contacts=%d",
+			retried.MessagesCopied, retried.CalendarEventsCopied, retried.ContactsCopied)
+	}
+	if retried.SyncMail || !retried.SyncCalendar || !retried.SyncContacts || retried.DestDAVURL != "https://dav.example.com/dav/" {
+		t.Fatalf("expected scopes and DestDAVURL preserved on RetryTask, got %+v", retried)
 	}
 }

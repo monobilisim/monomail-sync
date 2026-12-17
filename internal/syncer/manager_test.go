@@ -113,6 +113,7 @@ func sampleTask(src, dst string) model.Task {
 		DestinationPort:     993,
 		DestTLSMode:         model.TLSModeTLS,
 		DestinationPassword: "pass2",
+		SyncMail:            true,
 	}
 }
 

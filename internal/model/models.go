@@ -40,6 +40,7 @@ type Domain struct {
 	DestTLSMode         TLSMode `json:"dest_tls_mode"`
 	DestSkipTLSVerify   bool    `json:"dest_skip_tls_verify"`
 	DestDomainSuffix    string  `json:"dest_domain_suffix"`
+	DestDAVURL          string  `json:"dest_dav_url"`
 	IsActive            bool    `json:"is_active"`
 	CreatedAt           int64   `json:"created_at"`
 	UpdatedAt           int64   `json:"updated_at"`
@@ -119,8 +120,12 @@ type Task struct {
 	DestinationPort     int               `json:"dest_port"`
 	DestTLSMode         TLSMode           `json:"dest_tls_mode"`
 	DestSkipTLSVerify   bool              `json:"dest_skip_tls_verify"`
-	DestinationPassword string            `json:"-"`
-	Status              TaskStatus        `json:"status"`
+	DestinationPassword  string            `json:"-"`
+	SyncMail             bool              `json:"sync_mail"`
+	SyncCalendar         bool              `json:"sync_calendar"`
+	SyncContacts         bool              `json:"sync_contacts"`
+	DestDAVURL           string            `json:"dest_dav_url"`
+	Status               TaskStatus        `json:"status"`
 	Phase               TaskPhase         `json:"phase"`
 	ProgressPercent     int               `json:"progress_percent"`
 	CurrentFolder       string            `json:"current_folder"`
@@ -131,8 +136,10 @@ type Task struct {
 	Speed               string            `json:"speed"`
 	BytesCopied         string            `json:"bytes_copied"`
 	EtaSeconds          int               `json:"eta_seconds"`
-	MessagesCopied      int               `json:"messages_copied"`
-	BytesTransferred    int64             `json:"bytes_transferred"`
+	MessagesCopied       int               `json:"messages_copied"`
+	CalendarEventsCopied int               `json:"calendar_events_copied"`
+	ContactsCopied       int               `json:"contacts_copied"`
+	BytesTransferred     int64             `json:"bytes_transferred"`
 	LogFile             string            `json:"log_file"`
 	ErrorCategory       SyncErrorCategory `json:"error_category"`
 	ErrorDetail         string            `json:"error_detail"`
@@ -140,7 +147,11 @@ type Task struct {
 	Steps               []TaskStep        `json:"steps"`
 	CreatedAt           int64             `json:"created_at"`
 	StartedAt           int64             `json:"started_at"`
-	EndedAt             int64             `json:"ended_at"`
+	EndedAt              int64             `json:"ended_at"`
+}
+
+func (t Task) HasAnySyncScope() bool {
+	return t.SyncMail || t.SyncCalendar || t.SyncContacts
 }
 
 type TaskFilter struct {

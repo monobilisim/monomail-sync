@@ -104,6 +104,7 @@ func (s *Store) migrate() error {
 			dest_tls_mode TEXT NOT NULL DEFAULT 'tls',
 			dest_skip_tls_verify INTEGER NOT NULL DEFAULT 0,
 			dest_domain_suffix TEXT NOT NULL DEFAULT '',
+			dest_dav_url TEXT NOT NULL DEFAULT '',
 			is_active INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL DEFAULT 0,
 			updated_at INTEGER NOT NULL DEFAULT 0
@@ -140,6 +141,10 @@ func (s *Store) migrate() error {
 			dest_tls_mode TEXT NOT NULL DEFAULT '',
 			dest_skip_tls_verify INTEGER NOT NULL DEFAULT 0,
 			destination_password VARCHAR(255) NULL,
+			sync_mail INTEGER NOT NULL DEFAULT 1,
+			sync_calendar INTEGER NOT NULL DEFAULT 0,
+			sync_contacts INTEGER NOT NULL DEFAULT 0,
+			dest_dav_url TEXT NOT NULL DEFAULT '',
 			started_at INTEGER NULL,
 			ended_at INTEGER NULL,
 			status VARCHAR(64) NULL,
@@ -155,6 +160,8 @@ func (s *Store) migrate() error {
 			eta_seconds INTEGER NOT NULL DEFAULT 0,
 			logfile VARCHAR(255) NULL,
 			messages_copied INTEGER DEFAULT 0,
+			calendar_events_copied INTEGER NOT NULL DEFAULT 0,
+			contacts_copied INTEGER NOT NULL DEFAULT 0,
 			bytes_transferred BIGINT DEFAULT 0,
 			error_category TEXT NOT NULL DEFAULT '',
 			error_detail TEXT,
@@ -205,6 +212,12 @@ func (s *Store) migrate() error {
 		return err
 	}
 
+	if err := s.ensureColumns("Domains", []columnDef{
+		{name: "dest_dav_url", ddl: "TEXT NOT NULL DEFAULT ''"},
+	}); err != nil {
+		return err
+	}
+
 	if err := s.ensureColumns("Tasks", []columnDef{
 		{name: "domain_id", ddl: "INTEGER REFERENCES Domains(id) ON DELETE SET NULL"},
 		{name: "domain_name", ddl: "TEXT NOT NULL DEFAULT ''"},
@@ -215,6 +228,12 @@ func (s *Store) migrate() error {
 		{name: "dest_port", ddl: "INTEGER NOT NULL DEFAULT 0"},
 		{name: "dest_tls_mode", ddl: "TEXT NOT NULL DEFAULT ''"},
 		{name: "dest_skip_tls_verify", ddl: "INTEGER NOT NULL DEFAULT 0"},
+		{name: "sync_mail", ddl: "INTEGER NOT NULL DEFAULT 1"},
+		{name: "sync_calendar", ddl: "INTEGER NOT NULL DEFAULT 0"},
+		{name: "sync_contacts", ddl: "INTEGER NOT NULL DEFAULT 0"},
+		{name: "dest_dav_url", ddl: "TEXT NOT NULL DEFAULT ''"},
+		{name: "calendar_events_copied", ddl: "INTEGER NOT NULL DEFAULT 0"},
+		{name: "contacts_copied", ddl: "INTEGER NOT NULL DEFAULT 0"},
 		{name: "phase", ddl: "TEXT NOT NULL DEFAULT 'queued'"},
 		{name: "progress_percent", ddl: "INTEGER NOT NULL DEFAULT 0"},
 		{name: "current_folder", ddl: "TEXT NOT NULL DEFAULT ''"},

@@ -359,6 +359,7 @@ func (s *Server) handleCreateTask(ctx *gin.Context) {
 		DestTLSMode:         dstEP.TLSMode,
 		DestSkipTLSVerify:   dstEP.SkipTLSVerify,
 		DestinationPassword: dstEP.Password,
+		SyncMail:            true,
 	}
 	if dom != nil {
 		did := dom.ID

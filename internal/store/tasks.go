@@ -31,6 +31,10 @@ const taskSelectCols = `
 	COALESCE(dest_tls_mode, ''),
 	COALESCE(dest_skip_tls_verify, 0),
 	COALESCE(destination_password, ''),
+	COALESCE(sync_mail, 1),
+	COALESCE(sync_calendar, 0),
+	COALESCE(sync_contacts, 0),
+	COALESCE(dest_dav_url, ''),
 	COALESCE(status, 'Pending'),
 	COALESCE(phase, 'queued'),
 	COALESCE(progress_percent, 0),
@@ -43,6 +47,8 @@ const taskSelectCols = `
 	COALESCE(bytes_copied, ''),
 	COALESCE(eta_seconds, 0),
 	COALESCE(messages_copied, 0),
+	COALESCE(calendar_events_copied, 0),
+	COALESCE(contacts_copied, 0),
 	COALESCE(bytes_transferred, 0),
 	COALESCE(logfile, ''),
 	COALESCE(error_category, ''),
@@ -61,7 +67,7 @@ func scanTask(sc taskScanner, decryptPasswords bool) (*model.Task, error) {
 	var t model.Task
 	var domainID, bulkJobID sql.NullInt64
 	var srcMode, dstMode, status, phase, errCat, stepsJSON string
-	var srcSkip, dstSkip int
+	var srcSkip, dstSkip, syncMail, syncCal, syncContacts int
 
 	err := sc.Scan(
 		&t.ID,
@@ -80,6 +86,10 @@ func scanTask(sc taskScanner, decryptPasswords bool) (*model.Task, error) {
 		&dstMode,
 		&dstSkip,
 		&t.DestinationPassword,
+		&syncMail,
+		&syncCal,
+		&syncContacts,
+		&t.DestDAVURL,
 		&status,
 		&phase,
 		&t.ProgressPercent,
@@ -92,6 +102,8 @@ func scanTask(sc taskScanner, decryptPasswords bool) (*model.Task, error) {
 		&t.BytesCopied,
 		&t.EtaSeconds,
 		&t.MessagesCopied,
+		&t.CalendarEventsCopied,
+		&t.ContactsCopied,
 		&t.BytesTransferred,
 		&t.LogFile,
 		&errCat,
@@ -119,6 +131,9 @@ func scanTask(sc taskScanner, decryptPasswords bool) (*model.Task, error) {
 	t.DestTLSMode = model.TLSMode(dstMode)
 	t.SourceSkipTLSVerify = srcSkip == 1
 	t.DestSkipTLSVerify = dstSkip == 1
+	t.SyncMail = syncMail == 1
+	t.SyncCalendar = syncCal == 1
+	t.SyncContacts = syncContacts == 1
 	t.Status = model.TaskStatus(status)
 	if t.Status == "" {
 		t.Status = model.TaskStatusPending
@@ -224,6 +239,9 @@ func (s *Store) insertTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) (*m
 	if strings.TrimSpace(t.SourceAccount) == "" || strings.TrimSpace(t.DestinationAccount) == "" {
 		return nil, fmt.Errorf("%w: source and destination accounts are required", ErrInvalidInput)
 	}
+	if !t.HasAnySyncScope() {
+		return nil, fmt.Errorf("%w: at least one sync scope must be enabled", ErrInvalidInput)
+	}
 
 	var dom *model.Domain
 	if t.DomainID != nil && *t.DomainID > 0 {
@@ -249,6 +267,21 @@ func (s *Store) insertTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) (*m
 
 	srcHost, srcPort, srcMode := resolveTaskSideDefaults(t.SourceServer, t.SourcePort, t.SourceTLSMode, dom, true)
 	dstHost, dstPort, dstMode := resolveTaskSideDefaults(t.DestinationServer, t.DestinationPort, t.DestTLSMode, dom, false)
+
+	if srcMode != model.TLSModeEWS && (t.SyncCalendar || t.SyncContacts) {
+		return nil, fmt.Errorf("%w: calendar and contacts sync require EWS source", ErrInvalidInput)
+	}
+
+	destDAVURL, err := ValidateDAVURL(t.DestDAVURL)
+	if err != nil {
+		return nil, err
+	}
+	if destDAVURL == "" && dom != nil {
+		destDAVURL, err = ValidateDAVURL(dom.DestDAVURL)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	encSrcPass := ""
 	if t.SourcePassword != "" {
@@ -294,15 +327,17 @@ func (s *Store) insertTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) (*m
 			domain_id, domain_name, bulk_job_id,
 			source_account, source_server, source_port, source_tls_mode, source_skip_tls_verify, source_password,
 			destination_account, destination_server, dest_port, dest_tls_mode, dest_skip_tls_verify, destination_password,
+			sync_mail, sync_calendar, sync_contacts, dest_dav_url,
 			status, phase, progress_percent, current_folder, folders_done, folders_total, msgs_done, msgs_total,
-			speed, bytes_copied, eta_seconds, logfile, messages_copied, bytes_transferred,
+			speed, bytes_copied, eta_seconds, logfile, messages_copied, calendar_events_copied, contacts_copied, bytes_transferred,
 			error_category, error_detail, error_hint, steps_json, created_at, started_at, ended_at
-		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		domIDVal, t.DomainName, bulkIDVal,
 		strings.TrimSpace(t.SourceAccount), srcHost, srcPort, string(srcMode), boolToInt(t.SourceSkipTLSVerify), encSrcPass,
 		strings.TrimSpace(t.DestinationAccount), dstHost, dstPort, string(dstMode), boolToInt(t.DestSkipTLSVerify), encDstPass,
+		boolToInt(t.SyncMail), boolToInt(t.SyncCalendar), boolToInt(t.SyncContacts), destDAVURL,
 		string(status), string(phase), t.ProgressPercent, t.CurrentFolder, t.FoldersDone, t.FoldersTotal, t.MsgsDone, t.MsgsTotal,
-		t.Speed, t.BytesCopied, t.EtaSeconds, t.LogFile, t.MessagesCopied, t.BytesTransferred,
+		t.Speed, t.BytesCopied, t.EtaSeconds, t.LogFile, t.MessagesCopied, t.CalendarEventsCopied, t.ContactsCopied, t.BytesTransferred,
 		string(t.ErrorCategory), t.ErrorDetail, t.ErrorHint, marshalSteps(t.Steps), createdAt, t.StartedAt, t.EndedAt,
 	)
 	if err != nil {
@@ -322,6 +357,7 @@ func (s *Store) insertTaskTx(ctx context.Context, tx *sql.Tx, t *model.Task) (*m
 	out.DestinationServer = dstHost
 	out.DestinationPort = dstPort
 	out.DestTLSMode = dstMode
+	out.DestDAVURL = destDAVURL
 	out.Status = status
 	out.Phase = phase
 	out.CreatedAt = createdAt
@@ -524,6 +560,20 @@ func (s *Store) CompleteTask(
 	errDetail, errHint string,
 	steps []model.TaskStep,
 ) error {
+	return s.CompleteTaskWithCounts(ctx, id, status, phase, msgsCopied, 0, 0, bytesTransferred, errCat, errDetail, errHint, steps)
+}
+
+func (s *Store) CompleteTaskWithCounts(
+	ctx context.Context,
+	id int64,
+	status model.TaskStatus,
+	phase model.TaskPhase,
+	msgsCopied, calCopied, contactsCopied int,
+	bytesTransferred int64,
+	errCat model.SyncErrorCategory,
+	errDetail, errHint string,
+	steps []model.TaskStep,
+) error {
 	now := time.Now().Unix()
 	progress := 0
 	if status == model.TaskStatusDone {
@@ -536,6 +586,8 @@ func (s *Store) CompleteTask(
 			phase = ?,
 			progress_percent = CASE WHEN ? = 100 THEN 100 ELSE progress_percent END,
 			messages_copied = ?,
+			calendar_events_copied = ?,
+			contacts_copied = ?,
 			bytes_transferred = ?,
 			error_category = ?,
 			error_detail = ?,
@@ -547,6 +599,8 @@ func (s *Store) CompleteTask(
 		string(phase),
 		progress,
 		msgsCopied,
+		calCopied,
+		contactsCopied,
 		bytesTransferred,
 		string(errCat),
 		errDetail,
@@ -639,6 +693,21 @@ func (s *Store) RetryTask(ctx context.Context, id int64) (*model.Task, error) {
 	srcHost, srcPort, srcMode := resolveTaskSideDefaults(t.SourceServer, t.SourcePort, t.SourceTLSMode, dom, true)
 	dstHost, dstPort, dstMode := resolveTaskSideDefaults(t.DestinationServer, t.DestinationPort, t.DestTLSMode, dom, false)
 
+	if srcMode != model.TLSModeEWS && (t.SyncCalendar || t.SyncContacts) {
+		return nil, fmt.Errorf("%w: calendar and contacts sync require EWS source", ErrInvalidInput)
+	}
+
+	destDAVURL, err := ValidateDAVURL(t.DestDAVURL)
+	if err != nil {
+		return nil, err
+	}
+	if destDAVURL == "" && dom != nil {
+		destDAVURL, err = ValidateDAVURL(dom.DestDAVURL)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE Tasks SET
 			source_server = ?, source_port = ?, source_tls_mode = ?,
@@ -646,7 +715,7 @@ func (s *Store) RetryTask(ctx context.Context, id int64) (*model.Task, error) {
 			status = ?, phase = ?, progress_percent = 0,
 			current_folder = '', folders_done = 0, folders_total = 0,
 			msgs_done = 0, msgs_total = 0, speed = '', bytes_copied = '', eta_seconds = 0,
-			messages_copied = 0, bytes_transferred = 0,
+			messages_copied = 0, calendar_events_copied = 0, contacts_copied = 0, bytes_transferred = 0,
 			error_category = '', error_detail = '', error_hint = '',
 			steps_json = '[]', started_at = 0, ended_at = 0
 		WHERE id = ? AND status != ?`,

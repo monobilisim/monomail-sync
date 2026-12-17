@@ -994,6 +994,7 @@ func TestTaskLocalizationOnLangCookie(t *testing.T) {
 		DestinationPort:     993,
 		DestTLSMode:         model.TLSModeTLS,
 		DestinationPassword: "p2",
+		SyncMail:            true,
 		Status:              model.TaskStatusError,
 		Phase:               model.TaskPhaseFailed,
 		ErrorCategory:       model.ErrorCategoryAuth,
