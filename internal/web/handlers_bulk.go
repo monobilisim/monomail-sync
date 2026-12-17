@@ -143,13 +143,14 @@ func (s *Server) handleBulkValidate(ctx *gin.Context) {
 
 	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
 	probeSrcEP := buildSideEndpoint(dom, "source", req.SourceServer, req.SourcePort, req.SourceTLSMode, req.SourceSkipTLSVerify, "", "")
-	destDAVURL, scopeErr := validateSyncScopeAndDAV(lang, probeSrcEP.TLSMode, syncMail, syncCalendar, syncContacts, req.DestDAVURL)
+	rawDAVURL := req.DestDAVURL
+	if strings.TrimSpace(rawDAVURL) == "" && dom != nil {
+		rawDAVURL = dom.DestDAVURL
+	}
+	destDAVURL, scopeErr := validateSyncScopeAndDAV(lang, probeSrcEP.TLSMode, syncMail, syncCalendar, syncContacts, rawDAVURL)
 	if scopeErr != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": scopeErr.Error()})
 		return
-	}
-	if destDAVURL == "" && dom != nil {
-		destDAVURL = dom.DestDAVURL
 	}
 	needDAV := syncCalendar || syncContacts
 
@@ -188,25 +189,15 @@ func (s *Server) handleBulkValidate(ctx *gin.Context) {
 
 			var srcErr, dstIMAPErr, dstDAVErr error
 			var sideWg sync.WaitGroup
-			sideWg.Add(1)
+			sideWg.Add(2)
 			go func() {
 				defer sideWg.Done()
 				srcErr = s.validator.ValidateCredentials(itemCtx, srcEP)
 			}()
-			if syncMail {
-				sideWg.Add(1)
-				go func() {
-					defer sideWg.Done()
-					dstIMAPErr = s.validator.ValidateCredentials(itemCtx, dstEP)
-				}()
-			}
-			if needDAV {
-				sideWg.Add(1)
-				go func() {
-					defer sideWg.Done()
-					dstDAVErr = validateDestinationDAV(itemCtx, destDAVURL, dstEP)
-				}()
-			}
+			go func() {
+				defer sideWg.Done()
+				dstIMAPErr, dstDAVErr = s.validateDestinationEndpoint(itemCtx, dstEP, destDAVURL, syncMail, needDAV)
+			}()
 			sideWg.Wait()
 
 			item.SourceValid = srcErr == nil
@@ -252,7 +243,11 @@ func (s *Server) handleBulkStart(ctx *gin.Context) {
 
 	syncMail, syncCalendar, syncContacts := resolveSyncScope(req.SyncMail, req.SyncCalendar, req.SyncContacts)
 	probeSrcEP := buildSideEndpoint(dom, "source", req.SourceServer, req.SourcePort, req.SourceTLSMode, req.SourceSkipTLSVerify, "", "")
-	destDAVURL, scopeErr := validateSyncScopeAndDAV(lang, probeSrcEP.TLSMode, syncMail, syncCalendar, syncContacts, req.DestDAVURL)
+	rawDAVURL := req.DestDAVURL
+	if strings.TrimSpace(rawDAVURL) == "" && dom != nil {
+		rawDAVURL = dom.DestDAVURL
+	}
+	destDAVURL, scopeErr := validateSyncScopeAndDAV(lang, probeSrcEP.TLSMode, syncMail, syncCalendar, syncContacts, rawDAVURL)
 	if scopeErr != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": scopeErr.Error()})
 		return

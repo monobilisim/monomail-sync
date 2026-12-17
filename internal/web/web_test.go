@@ -1466,10 +1466,6 @@ func TestValidateStepEWSCountsAndDestinationDAV(t *testing.T) {
   <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="deleted-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
   <m:GetFolderResponseMessage ResponseClass="Success"><m:Folders><t:Folder><t:FolderId Id="root-id"/></t:Folder></m:Folders></m:GetFolderResponseMessage>
 </m:ResponseMessages></m:GetFolderResponse></s:Body></s:Envelope>`))
-		case strings.Contains(body, `folder:FolderClass`) && strings.Contains(body, `calendar`):
-			fallthrough
-		case strings.Contains(body, `<t:DistinguishedFolderId Id="msgfolderroot"/>`) && strings.Contains(body, `Calendar`):
-			w.WriteHeader(http.StatusBadRequest)
 		case strings.Contains(body, "<m:FindFolder"):
 			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
@@ -1605,6 +1601,129 @@ func TestValidateStepEWSCountsAndDestinationDAV(t *testing.T) {
 	_ = json.Unmarshal(wDstBad.Body.Bytes(), &dstBadResp)
 	if dstBadResp.Valid || dstBadResp.DAVValid == nil || *dstBadResp.DAVValid || dstBadResp.DAVError == "" {
 		t.Fatalf("expected valid=false, dav_valid=false, dav_error set, got %s", wDstBad.Body.String())
+	}
+
+	// 4) Destination on IMAP domain with sync_calendar=true -> 400 Bad Request.
+	wDstIMAPCal := doJSONReq(env.router, http.MethodPost, "/api/validate/step", map[string]any{
+		"side":                 "destination",
+		"destination_account":  "u@new.com",
+		"destination_password": "goodpass",
+		"sync_mail":            true,
+		"sync_calendar":        true,
+	}, cookies, csrf)
+	if wDstIMAPCal.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for destination validate-step on IMAP domain with sync_calendar=true, got %d %s", wDstIMAPCal.Code, wDstIMAPCal.Body.String())
+	}
+}
+
+func TestBulkValidateExistingTasksDAV(t *testing.T) {
+	davSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "good@dest.example.com" || pass != "goodpass" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		w.WriteHeader(http.StatusMultiStatus)
+		switch r.URL.Path {
+		case "/dav/":
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>/dav/</D:href><D:propstat><D:prop><D:current-user-principal><D:href>/dav/u/</D:href></D:current-user-principal></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>`)
+		default:
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
+  <D:response><D:href>/dav/u/</D:href><D:propstat><D:prop>
+    <C:calendar-home-set><D:href>/dav/u/</D:href></C:calendar-home-set>
+    <CA:addressbook-home-set><D:href>/dav/u/</D:href></CA:addressbook-home-set>
+  </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+</D:multistatus>`)
+		}
+	}))
+	defer davSrv.Close()
+
+	env := setupTestEnv(t, config.RateLimitConfig{}, nil, nil)
+	cookies, csrf := performLogin(t, env.router, "admin", "SecretPass123!")
+
+	wDom := doJSONReq(env.router, http.MethodPost, "/api/domains", map[string]any{
+		"name":                 "ews-bulk-val.example.com",
+		"source_server":        "mail.ews.example.com",
+		"source_port":          443,
+		"source_tls_mode":      "ews",
+		"dest_server":          "imap.dest.example.com",
+		"dest_port":            993,
+		"dest_tls_mode":        "tls",
+		"dest_skip_tls_verify": true,
+		"dest_dav_url":         davSrv.URL + "/dav/",
+	}, cookies, csrf)
+	if wDom.Code != http.StatusCreated {
+		t.Fatalf("create EWS domain = %d %s", wDom.Code, wDom.Body.String())
+	}
+	var domResp struct {
+		Domain model.Domain `json:"domain"`
+	}
+	_ = json.Unmarshal(wDom.Body.Bytes(), &domResp)
+
+	createTask := func(dstAcc, dstPass string) int64 {
+		w := doJSONReq(env.router, http.MethodPost, "/api/tasks", map[string]any{
+			"domain_id":            domResp.Domain.ID,
+			"source_account":       "src@ews.example.com",
+			"source_password":      "srcpass",
+			"destination_account":  dstAcc,
+			"destination_password": dstPass,
+			"sync_mail":            false,
+			"sync_calendar":        true,
+			"sync_contacts":        true,
+		}, cookies, csrf)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("POST /api/tasks (%s) = %d %s", dstAcc, w.Code, w.Body.String())
+		}
+		var resp struct {
+			Task model.Task `json:"task"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &resp)
+		return resp.Task.ID
+	}
+
+	goodID := createTask("good@dest.example.com", "goodpass")
+	badID := createTask("bad@dest.example.com", "badpass")
+
+	// Mark destination accounts to fail if IMAP validator were wrongly invoked.
+	env.validator.failAccounts["good@dest.example.com"] = errors.New("imap should not be called for sync_mail=false")
+	env.validator.failAccounts["bad@dest.example.com"] = errors.New("imap should not be called for sync_mail=false")
+	callsBefore := env.validator.calls
+
+	wBulkVal := doJSONReq(env.router, http.MethodPost, "/api/tasks/bulk", map[string]any{
+		"action":   "validate",
+		"task_ids": []int64{goodID, badID},
+	}, cookies, csrf)
+	if wBulkVal.Code != http.StatusOK {
+		t.Fatalf("POST /api/tasks/bulk validate = %d %s", wBulkVal.Code, wBulkVal.Body.String())
+	}
+
+	// Only the 2 source EWS calls should hit env.validator (not destination IMAP).
+	if env.validator.calls-callsBefore != 2 {
+		t.Fatalf("expected exactly 2 validator calls (source only), got %d", env.validator.calls-callsBefore)
+	}
+
+	var bulkRes model.BulkActionResult
+	_ = json.Unmarshal(wBulkVal.Body.Bytes(), &bulkRes)
+	if len(bulkRes.Results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(bulkRes.Results))
+	}
+
+	byID := map[int64]model.BulkActionItemResult{}
+	for _, r := range bulkRes.Results {
+		byID[r.ID] = r
+	}
+	goodRes := byID[goodID]
+	if !goodRes.OK || goodRes.SourceValid == nil || !*goodRes.SourceValid || goodRes.DestValid == nil || !*goodRes.DestValid {
+		t.Fatalf("expected good task DAV validation to succeed, got %+v", goodRes)
+	}
+	badRes := byID[badID]
+	if badRes.OK || badRes.SourceValid == nil || !*badRes.SourceValid || badRes.DestValid == nil || *badRes.DestValid || !strings.Contains(badRes.Error, "DAV") {
+		t.Fatalf("expected bad task DAV validation to fail with DAV error, got %+v", badRes)
 	}
 }
 

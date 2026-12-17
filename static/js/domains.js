@@ -92,7 +92,8 @@
     clearEl(box);
 
     var ok = Boolean(res && res.ok);
-    box.className = "alert " + (ok ? "alert-success" : "alert-danger");
+    var davWarn = Boolean(ok && res && res.dav && !res.dav.reachable);
+    box.className = "alert " + (!ok ? "alert-danger" : (davWarn ? "alert-warning" : "alert-success"));
 
     var content = el("div", "alert-content");
     content.appendChild(el("div", "fw-bold", t("domains.reachability_title") + " - " + domainName + ": " + (ok ? t("domains.test_success") : t("domains.test_failed"))));
