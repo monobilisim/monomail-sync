@@ -284,7 +284,7 @@ func runEWSCalendarStage(
 	sess *ewsSyncSession,
 	ewsCli *ews.Client,
 	davCli *dav.Client,
-	calHomeURL string,
+	disc *dav.DiscoveryResult,
 	folders []ews.CalendarFolder,
 	scanErr error,
 	foldersDoneBase int,
@@ -296,10 +296,19 @@ func runEWSCalendarStage(
 		tracker.record(scanErr, "Host1 EWS ListCalendarFolders failed: "+scanErr.Error(), 1)
 		return tracker.toOutcome(out, 0)
 	}
+	calHomeURL := ""
+	isZimbra := false
+	if disc != nil {
+		calHomeURL = disc.CalendarHomeURL
+		isZimbra = disc.IsZimbra
+	}
 	if strings.TrimSpace(calHomeURL) == "" {
 		err := errors.New("CalDAV calendar-home-set URL not discovered")
 		tracker.record(err, err.Error(), 1)
 		return tracker.toOutcome(out, 0)
+	}
+	if isZimbra {
+		sess.logf("Zimbra target detected: using REST calendar import to suppress meeting invite emails")
 	}
 
 	var (
@@ -386,6 +395,11 @@ func runEWSCalendarStage(
 			continue
 		}
 
+		zimbraCalPath := ""
+		if isZimbra {
+			zimbraCalPath = dav.ZimbraCollectionPath(calHomeURL, col.Href)
+		}
+
 		batches := chunkSlice(toCopy, davCalendarBatch)
 		workerCount := min(davDefaultWorkers, len(batches))
 
@@ -444,14 +458,29 @@ func runEWSCalendarStage(
 							continue
 						}
 
-						created, putErr := davCli.PutCalendarEvent(stageCtx, col.Href, ev.UID, ev.RawICS)
+						var (
+							created bool
+							putErr  error
+						)
+						if isZimbra {
+							putErr = davCli.PutCalendarEventZimbraREST(stageCtx, zimbraCalPath, ev.RawICS)
+							if putErr == nil {
+								created = true
+							}
+						} else {
+							created, putErr = davCli.PutCalendarEvent(stageCtx, col.Href, ev.UID, ev.RawICS)
+						}
 						if putErr != nil {
 							if stageCtx.Err() != nil {
 								return
 							}
-							sess.logf("WARN: CalDAV PUT failed for %q in [%s]: %v", ev.Subject, folderName, putErr)
+							method := "CalDAV PUT"
+							if isZimbra {
+								method = "Zimbra REST POST"
+							}
+							sess.logf("WARN: %s failed for %q in [%s]: %v", method, ev.Subject, folderName, putErr)
 							sess.overallDone.Add(1)
-							if tracker.record(putErr, fmt.Sprintf("CalDAV PUT [%s]: %v", folderName, putErr), 1) {
+							if tracker.record(putErr, fmt.Sprintf("%s [%s]: %v", method, folderName, putErr), 1) {
 								cancelStage()
 								return
 							}

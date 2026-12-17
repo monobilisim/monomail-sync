@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -125,7 +127,10 @@ type mockEWSDAVHarness struct {
 	ewsSrv           *httptest.Server
 	davSrv           *httptest.Server
 	mu               sync.Mutex
+	isZimbra         bool
 	calPutCount      int
+	calRestPostCount int
+	calRestPostURIs  []string
 	abPutCount       int
 	calItems         map[string]string
 	abItems          map[string]string
@@ -240,11 +245,23 @@ func newMockEWSDAVHarness(t *testing.T) *mockEWSDAVHarness {
 	h.davSrv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		authFail := h.davAuthFail
+		isZimbra := h.isZimbra
 		h.mu.Unlock()
+		if isZimbra {
+			w.Header().Set("WWW-Authenticate", `BASIC realm="Zimbra"`)
+		}
 		if authFail {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+
+		base := "/caldav/"
+		if isZimbra {
+			base = "/dav/"
+		}
+		userHome := base + "ali@example.com/"
+		calPath := userHome + "Calendar/"
+		contactsPath := userHome + "Contacts/"
 
 		reqPath := r.URL.Path
 		depth := r.Header.Get("Depth")
@@ -255,32 +272,32 @@ func newMockEWSDAVHarness(t *testing.T) *mockEWSDAVHarness {
 		case "PROPFIND":
 			w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 			w.WriteHeader(http.StatusMultiStatus)
-			if reqPath == "/dav/" {
+			if reqPath == base {
 				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
-<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href><D:propstat><D:prop>
-  <D:current-user-principal><D:href>/dav/ali@example.com/</D:href></D:current-user-principal>
+<D:multistatus xmlns:D="DAV:"><D:response><D:href>`+base+`</D:href><D:propstat><D:prop>
+  <D:current-user-principal><D:href>`+userHome+`</D:href></D:current-user-principal>
 </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
 				return
 			}
-			if reqPath == "/dav/ali@example.com/" && depth == "0" {
+			if reqPath == userHome && depth == "0" {
 				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
-<D:response><D:href>/dav/ali@example.com/</D:href><D:propstat><D:prop>
-  <C:calendar-home-set><D:href>/dav/ali@example.com/</D:href></C:calendar-home-set>
-  <CA:addressbook-home-set><D:href>/dav/ali@example.com/</D:href></CA:addressbook-home-set>
+<D:response><D:href>`+userHome+`</D:href><D:propstat><D:prop>
+  <C:calendar-home-set><D:href>`+userHome+`</D:href></C:calendar-home-set>
+  <CA:addressbook-home-set><D:href>`+userHome+`</D:href></CA:addressbook-home-set>
 </D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
 				return
 			}
-			if reqPath == "/dav/ali@example.com/" && depth == "1" {
+			if reqPath == userHome && depth == "1" {
 				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
 <D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
-<D:response><D:href>/dav/ali@example.com/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
-<D:response><D:href>/dav/ali@example.com/Calendar/</D:href><D:propstat><D:prop><D:displayname>Calendar</D:displayname><D:resourcetype><D:collection/><C:calendar/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
-<D:response><D:href>/dav/ali@example.com/Contacts/</D:href><D:propstat><D:prop><D:displayname>Contacts</D:displayname><D:resourcetype><D:collection/><CA:addressbook/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+<D:response><D:href>`+userHome+`</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+<D:response><D:href>`+calPath+`</D:href><D:propstat><D:prop><D:displayname>Calendar</D:displayname><D:resourcetype><D:collection/><C:calendar/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
+<D:response><D:href>`+contactsPath+`</D:href><D:propstat><D:prop><D:displayname>Contacts</D:displayname><D:resourcetype><D:collection/><CA:addressbook/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>
 </D:multistatus>`)
 				return
 			}
-			if (reqPath == "/dav/ali@example.com/Calendar/" || reqPath == "/dav/ali@example.com/Contacts/") && depth == "1" {
+			if (reqPath == calPath || reqPath == contactsPath) && depth == "1" {
 				h.mu.Lock()
 				var items map[string]string
 				if strings.Contains(reqPath, "/Calendar/") {
@@ -356,6 +373,27 @@ func newMockEWSDAVHarness(t *testing.T) *mockEWSDAVHarness {
 				w.WriteHeader(http.StatusCreated)
 				return
 			}
+		case http.MethodPost:
+			if isZimbra && strings.HasPrefix(reqPath, "/home/ali@example.com/") && r.URL.RawQuery == "fmt=ics&resolve=skip" {
+				uid := ""
+				for _, line := range strings.Split(body, "\n") {
+					line = strings.TrimSuffix(line, "\r")
+					if strings.HasPrefix(line, "UID:") {
+						uid = strings.TrimSpace(strings.TrimPrefix(line, "UID:"))
+						break
+					}
+				}
+				h.mu.Lock()
+				if uid == "" {
+					uid = fmt.Sprintf("post-%d", len(h.calItems)+1)
+				}
+				h.calRestPostCount++
+				h.calRestPostURIs = append(h.calRestPostURIs, r.URL.RequestURI())
+				h.calItems[calPath+uid+".ics"] = body
+				h.mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 		default:
 			_ = path.Base(reqPath)
 		}
@@ -367,6 +405,15 @@ func newMockEWSDAVHarness(t *testing.T) *mockEWSDAVHarness {
 		h.davSrv.Close()
 	})
 	return h
+}
+
+func (h *mockEWSDAVHarness) davBasePath() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.isZimbra {
+		return "/dav/"
+	}
+	return "/caldav/"
 }
 
 func (h *mockEWSDAVHarness) ewsHostPort() (string, int) {
@@ -418,7 +465,7 @@ func TestRunEWSMigrationCalendarAndContactsOnly(t *testing.T) {
 		SyncMail:            false,
 		SyncCalendar:        true,
 		SyncContacts:        true,
-		DestDAVURL:          h.davSrv.URL + "/dav/",
+		DestDAVURL:          h.davSrv.URL + h.davBasePath(),
 	}
 
 	var updates []model.TaskProgress
@@ -506,7 +553,7 @@ func TestRunEWSMigrationCalendarAndContactsOnly(t *testing.T) {
 		SyncMail:            false,
 		SyncCalendar:        true,
 		SyncContacts:        true,
-		DestDAVURL:          h.davSrv.URL + "/dav/",
+		DestDAVURL:          h.davSrv.URL + h.davBasePath(),
 	})
 	if err != nil {
 		t.Fatalf("EnqueueTask failed: %v", err)
@@ -554,7 +601,7 @@ func TestRunEWSMigrationStageErrorIsolation(t *testing.T) {
 		SourceTLSMode:       model.TLSModeEWS,
 		DestinationAccount:  "ali@example.com",
 		DestinationPassword: "dst-pass",
-		DestDAVURL:          h.davSrv.URL + "/dav/",
+		DestDAVURL:          h.davSrv.URL + h.davBasePath(),
 		SyncMail:            false,
 		SyncCalendar:        true,
 		SyncContacts:        true,
@@ -632,7 +679,7 @@ func TestRunEWSMigrationNonAuthFollowedByAuthAbortsWithAuth(t *testing.T) {
 		SourceTLSMode:       model.TLSModeEWS,
 		DestinationAccount:  "ali@example.com",
 		DestinationPassword: "dst-pass",
-		DestDAVURL:          h.davSrv.URL + "/dav/",
+		DestDAVURL:          h.davSrv.URL + h.davBasePath(),
 		SyncMail:            false,
 		SyncCalendar:        true,
 		SyncContacts:        true,
@@ -797,7 +844,7 @@ func TestRunEWSMigrationConcurrentWorkersMonotonicProgress(t *testing.T) {
 		SourceTLSMode:       model.TLSModeEWS,
 		DestinationAccount:  "ali@example.com",
 		DestinationPassword: "dst-pass",
-		DestDAVURL:          h.davSrv.URL + "/dav/",
+		DestDAVURL:          h.davSrv.URL + h.davBasePath(),
 		SyncMail:            false,
 		SyncCalendar:        true,
 		SyncContacts:        true,
@@ -854,7 +901,7 @@ func TestRunEWSMigrationPropfindFallbackHashDedup(t *testing.T) {
 		SourceTLSMode:       model.TLSModeEWS,
 		DestinationAccount:  "ali@example.com",
 		DestinationPassword: "dst-pass",
-		DestDAVURL:          h.davSrv.URL + "/dav/",
+		DestDAVURL:          h.davSrv.URL + h.davBasePath(),
 		SyncMail:            false,
 		SyncCalendar:        true,
 		SyncContacts:        true,
@@ -1115,7 +1162,7 @@ func TestRunEWSMigrationMailOverquotaIsolatesAndContinuesDAV(t *testing.T) {
 		DestinationServer:   "127.0.0.1",
 		DestinationPort:     imapPort,
 		DestTLSMode:         model.TLSModeNone,
-		DestDAVURL:          h.davSrv.URL + "/dav/",
+		DestDAVURL:          h.davSrv.URL + h.davBasePath(),
 		SyncMail:            true,
 		SyncCalendar:        true,
 		SyncContacts:        true,
@@ -1160,5 +1207,99 @@ func TestRunEWSMigrationMailOverquotaIsolatesAndContinuesDAV(t *testing.T) {
 	}
 	if isMailboxStorageQuotaErr(errors.New("too many simultaneous connections")) {
 		t.Fatal("expected too many simultaneous connections NOT to match isMailboxStorageQuotaErr")
+	}
+}
+
+func TestRunEWSMigrationZimbraUsesRESTCalendarImport(t *testing.T) {
+	h := newMockEWSDAVHarness(t)
+	h.mu.Lock()
+	h.isZimbra = true
+	h.mu.Unlock()
+
+	ewsHost, ewsPort := h.ewsHostPort()
+	ewsPool, davPool := h.rootPools()
+	logDir := t.TempDir()
+
+	runner := NewImapsyncRunner(logDir)
+	runner.Language = "en"
+	runner.EWSRootCAs = ewsPool
+	runner.DAVRootCAs = davPool
+
+	task := model.Task{
+		ID:                  707,
+		SourceAccount:       "ali@example.com",
+		SourcePassword:      "src-pass",
+		SourceServer:        ewsHost,
+		SourcePort:          ewsPort,
+		SourceTLSMode:       model.TLSModeEWS,
+		DestinationAccount:  "ali@example.com",
+		DestinationPassword: "dst-pass",
+		DestDAVURL:          h.davSrv.URL + h.davBasePath(),
+		SyncMail:            false,
+		SyncCalendar:        true,
+		SyncContacts:        true,
+	}
+
+	res := runner.Run(context.Background(), task, "task_707_1.log", nil)
+	if res.Status != model.TaskStatusDone {
+		t.Fatalf("expected Done, got status=%s err=%q", res.Status, res.ErrorDetail)
+	}
+	if res.CalendarEventsCopied != 2 || res.ContactsCopied != 2 {
+		t.Fatalf("expected cal=2 contacts=2, got cal=%d contacts=%d", res.CalendarEventsCopied, res.ContactsCopied)
+	}
+
+	h.mu.Lock()
+	calPuts := h.calPutCount
+	calPosts := h.calRestPostCount
+	postURIs := append([]string(nil), h.calRestPostURIs...)
+	abPuts := h.abPutCount
+	h.mu.Unlock()
+
+	if calPuts != 0 {
+		t.Fatalf("expected 0 CalDAV PUTs on Zimbra target, got %d", calPuts)
+	}
+	if calPosts != 2 {
+		t.Fatalf("expected 2 Zimbra REST POSTs, got %d", calPosts)
+	}
+	for _, uri := range postURIs {
+		if uri != "/home/ali@example.com/Calendar?fmt=ics&resolve=skip" {
+			t.Fatalf("unexpected Zimbra REST URI: %q", uri)
+		}
+	}
+	if abPuts != 2 {
+		t.Fatalf("expected 2 CardDAV PUTs for contacts, got %d", abPuts)
+	}
+
+	logBytes, err := os.ReadFile(filepath.Join(logDir, "task_707_1.log"))
+	if err != nil {
+		t.Fatalf("read task log: %v", err)
+	}
+	if !strings.Contains(string(logBytes), "Zimbra target detected: using REST calendar import to suppress meeting invite emails") {
+		t.Fatalf("expected Zimbra REST mode log line, got:\n%s", string(logBytes))
+	}
+
+	// Second run must skip existing calendar events and contacts with 0 REST POSTs and 0 PUTs.
+	h.mu.Lock()
+	h.calPutCount = 0
+	h.calRestPostCount = 0
+	h.abPutCount = 0
+	h.mu.Unlock()
+
+	res2 := runner.Run(context.Background(), task, "task_707_2.log", nil)
+	if res2.Status != model.TaskStatusDone {
+		t.Fatalf("expected second run Done, got status=%s err=%q", res2.Status, res2.ErrorDetail)
+	}
+	if res2.CalendarEventsCopied != 0 || res2.ContactsCopied != 0 {
+		t.Fatalf("expected 0 copied on second run, got cal=%d contacts=%d", res2.CalendarEventsCopied, res2.ContactsCopied)
+	}
+
+	h.mu.Lock()
+	calPuts2 := h.calPutCount
+	calPosts2 := h.calRestPostCount
+	abPuts2 := h.abPutCount
+	h.mu.Unlock()
+
+	if calPosts2 != 0 || calPuts2 != 0 || abPuts2 != 0 {
+		t.Fatalf("expected 0 uploads on second run, got restPosts=%d calPuts=%d abPuts=%d", calPosts2, calPuts2, abPuts2)
 	}
 }

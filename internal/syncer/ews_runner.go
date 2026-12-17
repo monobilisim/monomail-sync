@@ -452,7 +452,7 @@ func (r *ImapsyncRunner) runEWSMigration(ctx context.Context, task model.Task, s
 
 	if task.SyncCalendar {
 		sess.setPhase(model.TaskPhaseSyncing, "sync_calendar", "")
-		out := runEWSCalendarStage(ctx, sess, ewsCli, davCli, disc.CalendarHomeURL, calFolders, calScanErr, foldersDoneBase)
+		out := runEWSCalendarStage(ctx, sess, ewsCli, davCli, disc, calFolders, calScanErr, foldersDoneBase)
 		if out.cancelled {
 			return sess.cancelRes()
 		}

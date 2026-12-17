@@ -364,6 +364,49 @@ func (c *Client) putResource(ctx context.Context, colHref, uid, ext, contentType
 	}
 }
 
+// ZimbraCollectionPath returns the decoded calendar path of colHref relative to homeURL,
+// falling back to "Calendar" when the relative path cannot be derived.
+func ZimbraCollectionPath(homeURL, colHref string) string {
+	trimmedCol := strings.TrimSpace(colHref)
+	if trimmedCol == "" {
+		return "Calendar"
+	}
+	uCol, err := url.Parse(trimmedCol)
+	if err != nil {
+		return "Calendar"
+	}
+	colPath := strings.TrimRight(uCol.Path, "/")
+	if colPath == "" {
+		return "Calendar"
+	}
+
+	if trimmedHome := strings.TrimSpace(homeURL); trimmedHome != "" {
+		if uHome, hErr := url.Parse(trimmedHome); hErr == nil {
+			homePath := strings.TrimRight(uHome.Path, "/")
+			if colPath == homePath {
+				return "Calendar"
+			}
+			prefix := homePath + "/"
+			if strings.HasPrefix(colPath, prefix) {
+				if rel := strings.Trim(strings.TrimPrefix(colPath, prefix), "/"); rel != "" {
+					return rel
+				}
+				return "Calendar"
+			}
+		}
+	}
+
+	if uCol.Scheme == "" && !strings.HasPrefix(uCol.Path, "/") {
+		if rel := strings.Trim(colPath, "/"); rel != "" {
+			return rel
+		}
+	}
+	if last := decodedLastSegment(trimmedCol); last != "" {
+		return last
+	}
+	return "Calendar"
+}
+
 func (c *Client) PutCalendarEventZimbraREST(ctx context.Context, calendarPath string, ics []byte) error {
 	if c.username == "" {
 		return fmt.Errorf("%w: username is required for Zimbra REST upload", ErrInvalidInput)

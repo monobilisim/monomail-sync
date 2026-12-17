@@ -683,6 +683,13 @@ func TestPutCalendarEventZimbraREST(t *testing.T) {
 		t.Fatalf("missing basic auth")
 	}
 
+	if err := c.PutCalendarEventZimbraREST(context.Background(), "Work/Özel Takvim", []byte("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")); err != nil {
+		t.Fatalf("PutCalendarEventZimbraREST multi-segment failed: %v", err)
+	}
+	if gotPath != "/home/alice@example.com/Work/%C3%96zel%20Takvim" {
+		t.Fatalf("multi-segment gotPath=%q", gotPath)
+	}
+
 	if err := c.PutCalendarEventZimbraREST(context.Background(), "../etc/passwd", []byte("x")); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("expected ErrInvalidInput for traversal, got %v", err)
 	}
@@ -809,7 +816,9 @@ func TestListCalendarsFiltersVTODOOnly(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		if !strings.Contains(string(body), "supported-calendar-component-set") {
-			t.Fatalf("expected supported-calendar-component-set in PROPFIND body: %s", body)
+			t.Errorf("expected supported-calendar-component-set in PROPFIND body: %s", body)
+			http.Error(w, "missing supported-calendar-component-set", http.StatusBadRequest)
+			return
 		}
 		w.WriteHeader(http.StatusMultiStatus)
 		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
@@ -1077,5 +1086,53 @@ func TestCheckReachabilityExplicit404ReturnsErrNotFound(t *testing.T) {
 	c := newTLSClientForTest(t, srv, srv.URL+"/dav/", "", "", "")
 	if _, err := c.CheckReachability(context.Background()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}
+
+func TestZimbraCollectionPath(t *testing.T) {
+	cases := []struct {
+		name    string
+		homeURL string
+		colHref string
+		want    string
+	}{
+		{
+			name:    "default Calendar",
+			homeURL: "https://mail.example.com/dav/user%40ex.com/",
+			colHref: "/dav/user%40ex.com/Calendar/",
+			want:    "Calendar",
+		},
+		{
+			name:    "percent-encoded UTF-8",
+			homeURL: "https://mail.example.com/dav/user%40ex.com/",
+			colHref: "/dav/user%40ex.com/%C3%96zel%20Takvim/",
+			want:    "Özel Takvim",
+		},
+		{
+			name:    "absolute URL colHref with multi-segment",
+			homeURL: "https://mail.example.com/dav/user%40ex.com/",
+			colHref: "https://mail.example.com/dav/user%40ex.com/Work/Team%20Cal/",
+			want:    "Work/Team Cal",
+		},
+		{
+			name:    "empty fallback",
+			homeURL: "https://mail.example.com/dav/user%40ex.com/",
+			colHref: "",
+			want:    "Calendar",
+		},
+		{
+			name:    "same as homeURL fallback",
+			homeURL: "https://mail.example.com/dav/user%40ex.com/",
+			colHref: "/dav/user%40ex.com/",
+			want:    "Calendar",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ZimbraCollectionPath(tc.homeURL, tc.colHref); got != tc.want {
+				t.Fatalf("ZimbraCollectionPath(%q, %q) = %q, want %q", tc.homeURL, tc.colHref, got, tc.want)
+			}
+		})
 	}
 }
