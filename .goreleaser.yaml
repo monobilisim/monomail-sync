@@ -1,0 +1,44 @@
+version: 2
+
+project_name: monomail-sync
+
+builds:
+  - id: monomail-sync
+    main: .
+    binary: monomail-sync
+    goos:
+      - linux
+    goarch:
+      - amd64
+    env:
+      - CGO_ENABLED=1
+      - CC=musl-gcc
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -linkmode external -extldflags "-static" -X main.appVersion={{.Version}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    files:
+      - LICENSE
+      - README.md
+      - config/config.sample.yml
+      - deploy/davmail/davmail.properties.example
+      - deploy/systemd/monomail-sync.service
+      - deploy/systemd/davmail.service
+
+checksum:
+  name_template: "checksums.txt"
+
+release:
+  prerelease: auto
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"

@@ -12,17 +12,18 @@ jobs:
   goreleaser:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: git fetch --force --tags
-      - uses: actions/setup-go@v4
+      - name: Install musl-tools for static CGO SQLite builds
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - uses: actions/setup-go@v5
         with:
-          go-version: stable
-      - uses: goreleaser/goreleaser-action@v4
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
-          version: latest
+          version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
