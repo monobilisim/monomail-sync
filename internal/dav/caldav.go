@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -15,10 +16,11 @@ func (c *Client) ListCalendars(ctx context.Context, homeURL string) ([]Collectio
 	}
 
 	body := []byte(`<?xml version="1.0" encoding="utf-8"?>
-<D:propfind xmlns:D="DAV:">
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:prop>
     <D:displayname/>
     <D:resourcetype/>
+    <C:supported-calendar-component-set/>
   </D:prop>
 </D:propfind>`)
 
@@ -26,8 +28,11 @@ func (c *Client) ListCalendars(ctx context.Context, homeURL string) ([]Collectio
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: http %d", ErrAuthFailed, resp.StatusCode)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("%w: http 401", ErrAuthFailed)
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: http 403", ErrForbidden)
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: http 404", ErrNotFound)
@@ -56,6 +61,7 @@ func (c *Client) ListCalendars(ctx context.Context, homeURL string) ([]Collectio
 		}
 		var dn string
 		var isCal, isAB bool
+		var hasComponentSet, supportsVEVENT bool
 		for _, ps := range r.PropStats {
 			if !propStatOK(ps.Status) {
 				continue
@@ -69,8 +75,20 @@ func (c *Client) ListCalendars(ctx context.Context, homeURL string) ([]Collectio
 			if ps.Prop.ResourceType.AddressBook != nil {
 				isAB = true
 			}
+			if ps.Prop.SupportedCalendarComponentSet != nil && len(ps.Prop.SupportedCalendarComponentSet.Comps) > 0 {
+				hasComponentSet = true
+				for _, comp := range ps.Prop.SupportedCalendarComponentSet.Comps {
+					if strings.EqualFold(strings.TrimSpace(comp.Name), "VEVENT") {
+						supportsVEVENT = true
+						break
+					}
+				}
+			}
 		}
 		if !isCal {
+			continue
+		}
+		if hasComponentSet && !supportsVEVENT {
 			continue
 		}
 		cols = append(cols, Collection{
@@ -151,8 +169,11 @@ func (c *Client) mkCalendar(ctx context.Context, homeURL, name string) (Collecti
 	if err != nil {
 		return Collection{}, 0, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return Collection{}, resp.StatusCode, fmt.Errorf("%w: http %d", ErrAuthFailed, resp.StatusCode)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return Collection{}, resp.StatusCode, fmt.Errorf("%w: http 401", ErrAuthFailed)
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return Collection{}, resp.StatusCode, fmt.Errorf("%w: http 403", ErrForbidden)
 	}
 	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusConflict {
 		return Collection{}, resp.StatusCode, fmt.Errorf("%w: http %d", ErrConflict, resp.StatusCode)
@@ -186,12 +207,15 @@ func (c *Client) ListCalendarUIDs(ctx context.Context, colHref string) (map[stri
 
 	resp, raw, err := c.report(ctx, resolvedCol, "1", reportBody)
 	if err != nil {
+		if errors.Is(err, errResponseTooLarge) {
+			return c.listCollectionHrefUIDs(ctx, resolvedCol, ".ics")
+		}
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w: http 401", ErrAuthFailed)
 	}
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+	if isReportFallbackStatus(resp.StatusCode) {
 		return c.listCollectionHrefUIDs(ctx, resolvedCol, ".ics")
 	}
 	if resp.StatusCode == http.StatusNotFound {
@@ -208,6 +232,11 @@ func (c *Client) ListCalendarUIDs(ctx context.Context, colHref string) (map[stri
 
 	uids := make(map[string]struct{})
 	for _, r := range ms.Responses {
+		if href := strings.TrimSpace(r.Href); href != "" {
+			if _, resErr := c.resolveSameOriginHTTPS(resolvedCol, href); resErr != nil {
+				continue
+			}
+		}
 		addHrefStemUID(uids, r.Href, ".ics")
 		for _, ps := range r.PropStats {
 			if !propStatOK(ps.Status) {
@@ -223,6 +252,14 @@ func (c *Client) ListCalendarUIDs(ctx context.Context, colHref string) (map[stri
 	return uids, nil
 }
 
+func isReportFallbackStatus(code int) bool {
+	return code == http.StatusForbidden ||
+		code == http.StatusMethodNotAllowed ||
+		code == http.StatusRequestEntityTooLarge ||
+		code == http.StatusNotImplemented ||
+		code == http.StatusInsufficientStorage
+}
+
 func (c *Client) listCollectionHrefUIDs(ctx context.Context, colURL, ext string) (map[string]struct{}, error) {
 	body := []byte(`<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:">
@@ -236,8 +273,11 @@ func (c *Client) listCollectionHrefUIDs(ctx context.Context, colURL, ext string)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: http %d", ErrAuthFailed, resp.StatusCode)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("%w: http 401", ErrAuthFailed)
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: http 403", ErrForbidden)
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: http 404", ErrNotFound)
@@ -258,7 +298,10 @@ func (c *Client) listCollectionHrefUIDs(ctx context.Context, colURL, ext string)
 			continue
 		}
 		resolvedHref, resErr := c.resolveSameOriginHTTPS(colURL, href)
-		if resErr == nil && sameURLPath(resolvedHref, colURL) {
+		if resErr != nil {
+			continue
+		}
+		if sameURLPath(resolvedHref, colURL) {
 			continue
 		}
 		isCol := false
@@ -308,8 +351,10 @@ func (c *Client) putResource(ctx context.Context, colHref, uid, ext, contentType
 		return true, nil
 	case http.StatusPreconditionFailed:
 		return false, nil
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return false, fmt.Errorf("%w: http %d", ErrAuthFailed, resp.StatusCode)
+	case http.StatusUnauthorized:
+		return false, fmt.Errorf("%w: http 401", ErrAuthFailed)
+	case http.StatusForbidden:
+		return false, fmt.Errorf("%w: http 403", ErrForbidden)
 	case http.StatusNotFound:
 		return false, fmt.Errorf("%w: http 404", ErrNotFound)
 	case http.StatusConflict:
@@ -357,8 +402,10 @@ func (c *Client) PutCalendarEventZimbraREST(ctx context.Context, calendarPath st
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
 		return nil
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("%w: http %d", ErrAuthFailed, resp.StatusCode)
+	case http.StatusUnauthorized:
+		return fmt.Errorf("%w: http 401", ErrAuthFailed)
+	case http.StatusForbidden:
+		return fmt.Errorf("%w: http 403", ErrForbidden)
 	case http.StatusNotFound:
 		return fmt.Errorf("%w: http 404", ErrNotFound)
 	case http.StatusConflict:

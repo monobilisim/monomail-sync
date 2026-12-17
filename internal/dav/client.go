@@ -21,18 +21,22 @@ import (
 )
 
 const (
-	DefaultTimeout      = 60 * time.Second
-	maxDAVResponseBytes = 64 << 20
-	maxWellKnownHops    = 3
+	DefaultTimeout   = 60 * time.Second
+	maxWellKnownHops = 3
 )
 
 var (
+	maxDAVResponseBytes int64 = 64 << 20
+
 	ErrInvalidInput     = errors.New("invalid dav input")
 	ErrConnectionFailed = errors.New("dav connection failed")
 	ErrTLSFailed        = errors.New("dav tls failed")
 	ErrAuthFailed       = errors.New("dav authentication failed")
+	ErrForbidden        = errors.New("dav forbidden")
 	ErrNotFound         = errors.New("dav resource not found")
 	ErrConflict         = errors.New("dav conflict")
+
+	errResponseTooLarge = fmt.Errorf("%w: response exceeded max size", ErrConnectionFailed)
 )
 
 type Config struct {
@@ -251,6 +255,9 @@ func (c *Client) CheckReachability(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return time.Since(start), err
 	}
+	if c.explicitURLSet && resp.StatusCode == http.StatusNotFound {
+		return time.Since(start), fmt.Errorf("%w: http 404", ErrNotFound)
+	}
 	if resp.StatusCode >= 500 {
 		return time.Since(start), fmt.Errorf("%w: http %d", ErrConnectionFailed, resp.StatusCode)
 	}
@@ -272,14 +279,20 @@ func (c *Client) Discover(ctx context.Context) (*DiscoveryResult, error) {
 	}
 
 	sawZimbra := hasZimbraHeader(resp)
+	usedWellKnown := false
+	probedCardDAV := false
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return nil, fmt.Errorf("%w: http %d", ErrAuthFailed, resp.StatusCode)
 	}
-	if resp.StatusCode == http.StatusNotFound {
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
 		if c.explicitURLSet {
-			return nil, fmt.Errorf("%w: http 404", ErrNotFound)
+			if resp.StatusCode == http.StatusNotFound {
+				return nil, fmt.Errorf("%w: http 404", ErrNotFound)
+			}
+			return nil, fmt.Errorf("%w: unexpected http %d", ErrConnectionFailed, resp.StatusCode)
 		}
+		usedWellKnown = true
 		var wkResp *http.Response
 		var wkRaw []byte
 		var wkURL string
@@ -287,7 +300,8 @@ func (c *Client) Discover(ctx context.Context) (*DiscoveryResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		if wkResp.StatusCode == http.StatusNotFound {
+		if wkResp.StatusCode == http.StatusNotFound || wkResp.StatusCode == http.StatusMethodNotAllowed {
+			probedCardDAV = true
 			wkResp, wkRaw, wkURL, err = c.probeWellKnown(ctx, "/.well-known/carddav", propBody)
 			if err != nil {
 				return nil, err
@@ -349,7 +363,8 @@ func (c *Client) Discover(ctx context.Context) (*DiscoveryResult, error) {
 		}
 	}
 
-	if !c.explicitURLSet && abHomeURL == "" {
+	if !c.explicitURLSet && !probedCardDAV && abHomeURL == "" {
+		probedCardDAV = true
 		wkResp, wkRaw, wkURL, wkErr := c.probeWellKnown(ctx, "/.well-known/carddav", propBody)
 		if wkErr != nil {
 			return nil, wkErr
@@ -378,21 +393,23 @@ func (c *Client) Discover(ctx context.Context) (*DiscoveryResult, error) {
 		}
 	}
 
-	fallback := c.fallbackUserHomeURL()
-	if principalURL == "" && fallback != "" {
-		principalURL = fallback
-	}
-	if calHomeURL == "" && fallback != "" {
-		calHomeURL = fallback
-	}
-	if abHomeURL == "" && fallback != "" {
-		abHomeURL = fallback
+	if !usedWellKnown {
+		fallback := c.fallbackUserHomeURL()
+		if principalURL == "" && fallback != "" {
+			principalURL = fallback
+		}
+		if calHomeURL == "" && fallback != "" {
+			calHomeURL = fallback
+		}
+		if abHomeURL == "" && fallback != "" {
+			abHomeURL = fallback
+		}
 	}
 
 	isZimbra := sawZimbra
-	if !isZimbra && principalURL != "" {
+	if !isZimbra && !usedWellKnown && principalURL != "" {
 		if pu, pErr := url.Parse(principalURL); pErr == nil {
-			if strings.HasPrefix(c.parsedBase.Path, "/dav/") && strings.Contains(pu.Path, "/dav/") {
+			if strings.HasPrefix(c.parsedBase.Path, "/dav/") && strings.HasPrefix(pu.Path, "/dav/") {
 				isZimbra = true
 			}
 		}
@@ -498,6 +515,24 @@ func (c *Client) fallbackUserHomeURL() string {
 	return strings.TrimRight(c.baseURL, "/") + "/" + url.PathEscape(c.username) + "/"
 }
 
+func effectiveHTTPSPort(u *url.URL) string {
+	p := u.Port()
+	if p == "" {
+		return "443"
+	}
+	return p
+}
+
+func sameHTTPSOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if !strings.EqualFold(a.Scheme, "https") || !strings.EqualFold(b.Scheme, "https") {
+		return false
+	}
+	return strings.EqualFold(a.Hostname(), b.Hostname()) && effectiveHTTPSPort(a) == effectiveHTTPSPort(b)
+}
+
 func (c *Client) resolveSameOriginHTTPS(baseStr, refStr string) (string, error) {
 	baseU, err := url.Parse(baseStr)
 	if err != nil {
@@ -508,7 +543,7 @@ func (c *Client) resolveSameOriginHTTPS(baseStr, refStr string) (string, error) 
 		return "", fmt.Errorf("%w: invalid reference URL", ErrConnectionFailed)
 	}
 	resolved := baseU.ResolveReference(refU)
-	if !strings.EqualFold(resolved.Scheme, "https") || !strings.EqualFold(resolved.Host, c.parsedBase.Host) {
+	if !sameHTTPSOrigin(resolved, c.parsedBase) {
 		return "", fmt.Errorf("%w: cross-host or non-https URL rejected", ErrConnectionFailed)
 	}
 	if resolved.User != nil {
@@ -539,7 +574,7 @@ func (c *Client) doRequest(ctx context.Context, method, targetURL string, body [
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: invalid request URL", ErrInvalidInput)
 	}
-	if !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Host, c.parsedBase.Host) {
+	if !sameHTTPSOrigin(u, c.parsedBase) {
 		return nil, nil, fmt.Errorf("%w: target URL must match configured HTTPS host", ErrConnectionFailed)
 	}
 	if u.User != nil {
@@ -568,10 +603,13 @@ func (c *Client) doRequest(ctx context.Context, method, targetURL string, body [
 		}
 		return nil, nil, classifyTransportErr(err)
 	}
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxDAVResponseBytes))
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxDAVResponseBytes+1))
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return resp, nil, fmt.Errorf("%w: %v", ErrConnectionFailed, readErr)
+	}
+	if int64(len(raw)) > maxDAVResponseBytes {
+		return resp, nil, errResponseTooLarge
 	}
 	return resp, raw, nil
 }
@@ -580,13 +618,20 @@ func classifyTransportErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
 	inner := err
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) && urlErr.Err != nil {
 		inner = urlErr.Err
+	}
+	if errors.Is(inner, context.Canceled) {
+		return inner
+	}
+	if errors.Is(inner, context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %v", ErrConnectionFailed, inner)
+	}
+	var netErr net.Error
+	if errors.As(inner, &netErr) && netErr.Timeout() {
+		return fmt.Errorf("%w: %v", ErrConnectionFailed, inner)
 	}
 	var certErr x509.CertificateInvalidError
 	var unknownAuth x509.UnknownAuthorityError
@@ -810,14 +855,23 @@ type xmlPropStat struct {
 }
 
 type xmlProp struct {
-	DisplayName          string            `xml:"displayname"`
-	GetETag              string            `xml:"getetag"`
-	ResourceType         xmlResourceType   `xml:"resourcetype"`
-	CurrentUserPrincipal *xmlPrincipalProp `xml:"current-user-principal"`
-	CalendarHomeSet      *xmlHrefContainer `xml:"calendar-home-set"`
-	AddressBookHomeSet   *xmlHrefContainer `xml:"addressbook-home-set"`
-	CalendarData         string            `xml:"calendar-data"`
-	AddressData          string            `xml:"address-data"`
+	DisplayName                   string                  `xml:"displayname"`
+	GetETag                       string                  `xml:"getetag"`
+	ResourceType                  xmlResourceType         `xml:"resourcetype"`
+	SupportedCalendarComponentSet *xmlSupportedComponents `xml:"supported-calendar-component-set"`
+	CurrentUserPrincipal          *xmlPrincipalProp       `xml:"current-user-principal"`
+	CalendarHomeSet               *xmlHrefContainer       `xml:"calendar-home-set"`
+	AddressBookHomeSet            *xmlHrefContainer       `xml:"addressbook-home-set"`
+	CalendarData                  string                  `xml:"calendar-data"`
+	AddressData                   string                  `xml:"address-data"`
+}
+
+type xmlSupportedComponents struct {
+	Comps []xmlComp `xml:"comp"`
+}
+
+type xmlComp struct {
+	Name string `xml:"name,attr"`
 }
 
 type xmlPrincipalProp struct {

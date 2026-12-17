@@ -804,3 +804,278 @@ func TestDefaultCollectionsAndContactReportAndCollision(t *testing.T) {
 		}
 	})
 }
+
+func TestListCalendarsFiltersVTODOOnly(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), "supported-calendar-component-set") {
+			t.Fatalf("expected supported-calendar-component-set in PROPFIND body: %s", body)
+		}
+		w.WriteHeader(http.StatusMultiStatus)
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:response>
+    <D:href>/dav/u/Calendar/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>Calendar</D:displayname>
+        <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+        <C:supported-calendar-component-set><C:comp name="VEVENT"/></C:supported-calendar-component-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/u/Tasks/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>Tasks</D:displayname>
+        <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+        <C:supported-calendar-component-set><C:comp name="VTODO"/></C:supported-calendar-component-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/u/Legacy/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:displayname>Legacy</D:displayname>
+        <D:resourcetype><D:collection/><C:calendar/></D:resourcetype>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+	}))
+	defer srv.Close()
+
+	c := newTLSClientForTest(t, srv, srv.URL+"/dav/", "", "u", "p")
+	cols, err := c.ListCalendars(context.Background(), srv.URL+"/dav/u/")
+	if err != nil {
+		t.Fatalf("ListCalendars failed: %v", err)
+	}
+	if len(cols) != 2 {
+		t.Fatalf("expected 2 calendars (Calendar + Legacy), got %d: %+v", len(cols), cols)
+	}
+	if cols[0].DisplayName != "Calendar" || cols[1].DisplayName != "Legacy" {
+		t.Fatalf("unexpected calendars: %+v", cols)
+	}
+}
+
+func TestWriteForbiddenReturnsErrForbidden(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "PROPFIND" {
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:"></D:multistatus>`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer srv.Close()
+
+	c := newTLSClientForTest(t, srv, srv.URL+"/dav/", "", "u", "p")
+
+	if _, err := c.EnsureCalendar(context.Background(), srv.URL+"/dav/u/", "Team", false); !errors.Is(err, ErrForbidden) || errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("MKCALENDAR 403: expected ErrForbidden (not ErrAuthFailed), got %v", err)
+	}
+	if _, err := c.EnsureAddressBook(context.Background(), srv.URL+"/dav/u/", "Team", false, false); !errors.Is(err, ErrForbidden) || errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("MKCOL 403: expected ErrForbidden (not ErrAuthFailed), got %v", err)
+	}
+	if _, err := c.PutCalendarEvent(context.Background(), srv.URL+"/dav/u/cal/", "evt-1", []byte("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")); !errors.Is(err, ErrForbidden) || errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("PutCalendarEvent 403: expected ErrForbidden (not ErrAuthFailed), got %v", err)
+	}
+	if _, err := c.PutContact(context.Background(), srv.URL+"/dav/u/contacts/", "cnt-1", []byte("BEGIN:VCARD\r\nEND:VCARD\r\n")); !errors.Is(err, ErrForbidden) || errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("PutContact 403: expected ErrForbidden (not ErrAuthFailed), got %v", err)
+	}
+	if err := c.PutCalendarEventZimbraREST(context.Background(), "Calendar", []byte("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")); !errors.Is(err, ErrForbidden) || errors.Is(err, ErrAuthFailed) {
+		t.Fatalf("PutCalendarEventZimbraREST 403: expected ErrForbidden (not ErrAuthFailed), got %v", err)
+	}
+}
+
+func TestNextcloudWellKnownNotZimbraAndExplicitPort443AndNoRedundantProbes(t *testing.T) {
+	t.Run("Nextcloud via .well-known sets IsZimbra=false and normalizes :443", func(t *testing.T) {
+		carddavProbes := 0
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/dav/":
+				// Also verify minor #7: 405 triggers .well-known
+				w.WriteHeader(http.StatusMethodNotAllowed)
+			case "/.well-known/caldav":
+				w.Header().Set("Location", "https://127.0.0.1:443/remote.php/dav/")
+				w.WriteHeader(http.StatusMovedPermanently)
+			case "/.well-known/carddav":
+				carddavProbes++
+				w.WriteHeader(http.StatusNotFound)
+			case "/remote.php/dav/":
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>https://127.0.0.1:443/remote.php/dav/</D:href>
+    <D:propstat>
+      <D:prop>
+        <D:current-user-principal><D:href>https://127.0.0.1:443/remote.php/dav/principals/users/u/</D:href></D:current-user-principal>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+			case "/remote.php/dav/principals/users/u/":
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav" xmlns:CA="urn:ietf:params:xml:ns:carddav">
+  <D:response>
+    <D:href>/remote.php/dav/principals/users/u/</D:href>
+    <D:propstat>
+      <D:prop>
+        <C:calendar-home-set><D:href>https://127.0.0.1:443/remote.php/dav/calendars/u/</D:href></C:calendar-home-set>
+      </D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c := newTLSClientForTest(t, srv, "", "127.0.0.1:993", "u", "p")
+		res, err := c.Discover(context.Background())
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if res.IsZimbra {
+			t.Fatalf("expected IsZimbra=false for Nextcloud")
+		}
+		if res.CalendarHomeURL != "https://127.0.0.1:443/remote.php/dav/calendars/u/" {
+			t.Fatalf("unexpected CalendarHomeURL=%q", res.CalendarHomeURL)
+		}
+		if res.AddressBookHomeURL != "" {
+			t.Fatalf("expected empty AddressBookHomeURL instead of /dav/u/ fallback after .well-known, got %q", res.AddressBookHomeURL)
+		}
+		if carddavProbes != 1 {
+			t.Fatalf("expected 1 carddav probe, got %d", carddavProbes)
+		}
+	})
+
+	t.Run("does not probe .well-known/carddav twice when caldav returned 404", func(t *testing.T) {
+		carddavProbes := 0
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/dav/", "/.well-known/caldav":
+				w.WriteHeader(http.StatusNotFound)
+			case "/.well-known/carddav":
+				carddavProbes++
+				w.WriteHeader(http.StatusMultiStatus)
+				_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:"><D:response><D:href>/.well-known/carddav</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>`)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer srv.Close()
+
+		c := newTLSClientForTest(t, srv, "", "127.0.0.1:993", "u", "p")
+		res, err := c.Discover(context.Background())
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if carddavProbes != 1 {
+			t.Fatalf("expected 1 carddav probe, got %d", carddavProbes)
+		}
+		if res.PrincipalURL != "" {
+			t.Fatalf("expected empty principal after .well-known without /dav/ fallback, got %q", res.PrincipalURL)
+		}
+	})
+}
+
+func TestOversizedReportFallbackAndCrossOriginSkip(t *testing.T) {
+	origMax := maxDAVResponseBytes
+	maxDAVResponseBytes = 400
+	defer func() { maxDAVResponseBytes = origMax }()
+
+	calHash := ResourceHash("evt-oversized-1")
+	abHash := ResourceHash("cnt-oversized-1")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case "REPORT":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = io.WriteString(w, strings.Repeat("A", 500))
+		case "PROPFIND":
+			w.WriteHeader(http.StatusMultiStatus)
+			if strings.Contains(r.URL.Path, "/contacts/") {
+				_, _ = io.WriteString(w, `<D:multistatus xmlns:D="DAV:"><D:response><D:href>https://evil.example.com/y.vcf</D:href></D:response><D:response><D:href>/dav/u/contacts/`+abHash+`.vcf</D:href></D:response></D:multistatus>`)
+				return
+			}
+			_, _ = io.WriteString(w, `<D:multistatus xmlns:D="DAV:"><D:response><D:href>https://evil.example.com/x.ics</D:href></D:response><D:response><D:href>/dav/u/cal/`+calHash+`.ics</D:href></D:response></D:multistatus>`)
+		}
+	}))
+	defer srv.Close()
+
+	c := newTLSClientForTest(t, srv, srv.URL+"/dav/", "", "u", "p")
+	calUIDs, err := c.ListCalendarUIDs(context.Background(), srv.URL+"/dav/u/cal/")
+	if err != nil {
+		t.Fatalf("ListCalendarUIDs oversized fallback failed: %v", err)
+	}
+	if _, ok := calUIDs[calHash]; !ok {
+		t.Fatalf("expected hash %q from PROPFIND fallback: %+v", calHash, calUIDs)
+	}
+	if _, bad := calUIDs["x"]; bad {
+		t.Fatalf("cross-origin href should have been skipped")
+	}
+
+	abUIDs, err := c.ListContactUIDs(context.Background(), srv.URL+"/dav/u/contacts/")
+	if err != nil {
+		t.Fatalf("ListContactUIDs oversized fallback failed: %v", err)
+	}
+	if _, ok := abUIDs[abHash]; !ok {
+		t.Fatalf("expected hash %q from PROPFIND fallback: %+v", abHash, abUIDs)
+	}
+	if _, bad := abUIDs["y"]; bad {
+		t.Fatalf("cross-origin href should have been skipped")
+	}
+}
+
+func TestPerRequestTimeoutClassifiedAsConnectionFailed(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	c, err := NewClient(Config{
+		BaseURL:  srv.URL + "/dav/",
+		Username: "u",
+		Password: "p",
+		RootCAs:  pool,
+		Timeout:  40 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewClient failed: %v", err)
+	}
+	defer c.Close()
+
+	_, err = c.CheckReachability(context.Background())
+	if !errors.Is(err, ErrConnectionFailed) {
+		t.Fatalf("expected ErrConnectionFailed on http.Client timeout, got %v", err)
+	}
+	if strings.Contains(err.Error(), srv.URL) {
+		t.Fatalf("timeout error leaked request URL: %v", err)
+	}
+}
+
+func TestCheckReachabilityExplicit404ReturnsErrNotFound(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	c := newTLSClientForTest(t, srv, srv.URL+"/dav/", "", "", "")
+	if _, err := c.CheckReachability(context.Background()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+}

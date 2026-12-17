@@ -2,6 +2,7 @@ package dav
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -25,8 +26,11 @@ func (c *Client) ListAddressBooks(ctx context.Context, homeURL string) ([]Collec
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("%w: http %d", ErrAuthFailed, resp.StatusCode)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("%w: http 401", ErrAuthFailed)
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("%w: http 403", ErrForbidden)
 	}
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, fmt.Errorf("%w: http 404", ErrNotFound)
@@ -158,8 +162,11 @@ func (c *Client) mkAddressBook(ctx context.Context, homeURL, name string) (Colle
 	if err != nil {
 		return Collection{}, 0, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return Collection{}, resp.StatusCode, fmt.Errorf("%w: http %d", ErrAuthFailed, resp.StatusCode)
+	if resp.StatusCode == http.StatusUnauthorized {
+		return Collection{}, resp.StatusCode, fmt.Errorf("%w: http 401", ErrAuthFailed)
+	}
+	if resp.StatusCode == http.StatusForbidden {
+		return Collection{}, resp.StatusCode, fmt.Errorf("%w: http 403", ErrForbidden)
 	}
 	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusConflict {
 		return Collection{}, resp.StatusCode, fmt.Errorf("%w: http %d", ErrConflict, resp.StatusCode)
@@ -191,12 +198,15 @@ func (c *Client) ListContactUIDs(ctx context.Context, colHref string) (map[strin
 
 	resp, raw, err := c.report(ctx, resolvedCol, "1", reportBody)
 	if err != nil {
+		if errors.Is(err, errResponseTooLarge) {
+			return c.listCollectionHrefUIDs(ctx, resolvedCol, ".vcf")
+		}
 		return nil, err
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, fmt.Errorf("%w: http 401", ErrAuthFailed)
 	}
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+	if isReportFallbackStatus(resp.StatusCode) {
 		return c.listCollectionHrefUIDs(ctx, resolvedCol, ".vcf")
 	}
 	if resp.StatusCode == http.StatusNotFound {
@@ -213,6 +223,11 @@ func (c *Client) ListContactUIDs(ctx context.Context, colHref string) (map[strin
 
 	uids := make(map[string]struct{})
 	for _, r := range ms.Responses {
+		if href := strings.TrimSpace(r.Href); href != "" {
+			if _, resErr := c.resolveSameOriginHTTPS(resolvedCol, href); resErr != nil {
+				continue
+			}
+		}
 		addHrefStemUID(uids, r.Href, ".vcf")
 		for _, ps := range r.PropStats {
 			if !propStatOK(ps.Status) {
