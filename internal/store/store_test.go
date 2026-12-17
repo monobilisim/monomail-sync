@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,6 +252,9 @@ func TestLegacyV110Migration(t *testing.T) {
 	if t1.DestinationServer != "legacy.dst.com" || t1.DestinationPort != 993 || t1.DestTLSMode != model.TLSModeTLS {
 		t.Fatalf("task 1 dest backfill failed: %+v", t1)
 	}
+	if !t1.SyncMail || t1.SyncCalendar || t1.SyncContacts || t1.DestDAVURL != "" || t1.CalendarEventsCopied != 0 || t1.ContactsCopied != 0 {
+		t.Fatalf("task 1 unexpected migrated sync scope/dav fields: %+v", t1)
+	}
 
 	// 4. Task 2 plaintext source encrypted in DB, enc dest untouched.
 	t2, err := s.GetTask(ctx, 2)
@@ -259,6 +263,9 @@ func TestLegacyV110Migration(t *testing.T) {
 	}
 	if t2.SourcePassword != "plain-src-secret" || t2.DestinationPassword != "enc-dst-secret" {
 		t.Fatalf("task 2 password corruption: src=%q dst=%q", t2.SourcePassword, t2.DestinationPassword)
+	}
+	if !t2.SyncMail || t2.SyncCalendar || t2.SyncContacts || t2.DestDAVURL != "" || t2.CalendarEventsCopied != 0 || t2.ContactsCopied != 0 {
+		t.Fatalf("task 2 unexpected migrated sync scope/dav fields: %+v", t2)
 	}
 	var rawSrcPass string
 	if err := s.DB().QueryRow("SELECT source_password FROM Tasks WHERE id = 2").Scan(&rawSrcPass); err != nil {
@@ -635,6 +642,11 @@ func TestDomainDestDAVURLPersistenceAndValidation(t *testing.T) {
 		{"embedded creds", "https://user:pass@mail.example.com/dav/"},
 		{"whitespace", "https://mail.example.com/dav path"},
 		{"control char", "https://mail.example.com/dav/\x00"},
+		{"query", "https://mail.example.com/dav/?x=1"},
+		{"fragment", "https://mail.example.com/dav/#frag"},
+		{"empty port", "https://mail.example.com:/dav/"},
+		{"port out of range", "https://mail.example.com:70000/dav/"},
+		{"malformed with secret", "https://user:supersecret@mail.example.com:badport/dav/"},
 	}
 	for _, tc := range invalidCases {
 		_, err := s.CreateDomain(ctx, &model.Domain{
@@ -644,6 +656,20 @@ func TestDomainDestDAVURLPersistenceAndValidation(t *testing.T) {
 		if !errors.Is(err, ErrInvalidInput) {
 			t.Fatalf("%s: expected ErrInvalidInput, got %v", tc.name, err)
 		}
+		if strings.Contains(err.Error(), "supersecret") {
+			t.Fatalf("%s: error leaked secret: %v", tc.name, err)
+		}
+	}
+
+	upperDom, err := s.CreateDomain(ctx, &model.Domain{
+		Name:       "upper.example.com",
+		DestDAVURL: "HTTPS://mail.example.com:8443/dav/",
+	})
+	if err != nil {
+		t.Fatalf("CreateDomain with uppercase HTTPS scheme: %v", err)
+	}
+	if upperDom.DestDAVURL != "https://mail.example.com:8443/dav/" {
+		t.Fatalf("expected normalized https scheme, got %q", upperDom.DestDAVURL)
 	}
 
 	got.DestDAVURL = ""
@@ -753,5 +779,86 @@ func TestTaskSyncScopePersistenceRetryAndComplete(t *testing.T) {
 	}
 	if retried.SyncMail || !retried.SyncCalendar || !retried.SyncContacts || retried.DestDAVURL != "https://dav.example.com/dav/" {
 		t.Fatalf("expected scopes and DestDAVURL preserved on RetryTask, got %+v", retried)
+	}
+
+	overrideTask, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &ewsDom.ID,
+		SourceAccount:       "override@ews.example.com",
+		SourcePassword:      "secret1",
+		DestinationAccount:  "override@imap.example.com",
+		DestinationPassword: "secret2",
+		SyncCalendar:        true,
+		DestDAVURL:          "https://override.example.com/dav/",
+	})
+	if err != nil {
+		t.Fatalf("CreateTask with explicit DestDAVURL override: %v", err)
+	}
+	if overrideTask.DestDAVURL != "https://override.example.com/dav/" {
+		t.Fatalf("expected explicit DestDAVURL %q, got %q", "https://override.example.com/dav/", overrideTask.DestDAVURL)
+	}
+
+	if _, err := s.CreateTask(ctx, &model.Task{
+		DomainID:            &ewsDom.ID,
+		SourceAccount:       "badurl@ews.example.com",
+		SourcePassword:      "secret1",
+		DestinationAccount:  "badurl@imap.example.com",
+		DestinationPassword: "secret2",
+		SyncCalendar:        true,
+		DestDAVURL:          "http://override.example.com/dav/",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for invalid task-level DestDAVURL, got %v", err)
+	}
+}
+
+func TestDomainsMissingDestDAVURLMigration(t *testing.T) {
+	dbPath := setupTestEnv(t, "admin")
+	ctx := context.Background()
+
+	rawDB, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	legacyDomainsDDL := `
+		CREATE TABLE Domains (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE,
+			display_name TEXT NOT NULL DEFAULT '',
+			source_provider TEXT NOT NULL DEFAULT 'Custom',
+			source_server TEXT NOT NULL DEFAULT '',
+			source_port INTEGER NOT NULL DEFAULT 993,
+			source_tls_mode TEXT NOT NULL DEFAULT 'tls',
+			source_skip_tls_verify INTEGER NOT NULL DEFAULT 0,
+			source_domain_suffix TEXT NOT NULL DEFAULT '',
+			dest_provider TEXT NOT NULL DEFAULT 'Custom',
+			dest_server TEXT NOT NULL DEFAULT '',
+			dest_port INTEGER NOT NULL DEFAULT 993,
+			dest_tls_mode TEXT NOT NULL DEFAULT 'tls',
+			dest_skip_tls_verify INTEGER NOT NULL DEFAULT 0,
+			dest_domain_suffix TEXT NOT NULL DEFAULT '',
+			is_active INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0
+		);
+	`
+	if _, err := rawDB.Exec(legacyDomainsDDL); err != nil {
+		t.Fatalf("create legacy Domains table: %v", err)
+	}
+	if _, err := rawDB.Exec(`INSERT INTO Domains(id, name, display_name, is_active) VALUES(1, 'legacy.example.com', 'Legacy', 1)`); err != nil {
+		t.Fatalf("insert legacy domain: %v", err)
+	}
+	_ = rawDB.Close()
+
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open migrated DB: %v", err)
+	}
+	defer s.Close()
+
+	dom, err := s.GetDomain(ctx, 1)
+	if err != nil {
+		t.Fatalf("GetDomain(1): %v", err)
+	}
+	if dom.DestDAVURL != "" {
+		t.Fatalf("expected empty DestDAVURL after migration, got %q", dom.DestDAVURL)
 	}
 }

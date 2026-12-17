@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -103,18 +105,33 @@ func ValidateDAVURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return "", fmt.Errorf("%w: invalid DAV URL: %v", ErrInvalidInput, err)
+		return "", fmt.Errorf("%w: invalid DAV URL", ErrInvalidInput)
 	}
 	if !strings.EqualFold(u.Scheme, "https") {
 		return "", fmt.Errorf("%w: DAV URL must use https://", ErrInvalidInput)
 	}
+	u.Scheme = "https"
 	if u.User != nil {
 		return "", fmt.Errorf("%w: DAV URL must not include embedded credentials", ErrInvalidInput)
 	}
 	if u.Host == "" || u.Hostname() == "" {
 		return "", fmt.Errorf("%w: DAV URL must include a valid host", ErrInvalidInput)
 	}
-	return trimmed, nil
+	if host, portStr, splitErr := net.SplitHostPort(u.Host); splitErr == nil {
+		if host == "" {
+			return "", fmt.Errorf("%w: DAV URL must include a valid host", ErrInvalidInput)
+		}
+		p, convErr := strconv.Atoi(portStr)
+		if convErr != nil || p < 1 || p > 65535 {
+			return "", fmt.Errorf("%w: DAV URL port must be between 1 and 65535", ErrInvalidInput)
+		}
+	} else if strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("%w: DAV URL port must be between 1 and 65535", ErrInvalidInput)
+	}
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("%w: DAV URL must not contain query or fragment", ErrInvalidInput)
+	}
+	return u.String(), nil
 }
 
 func normalizeDomainInput(d *model.Domain) error {

@@ -105,48 +105,48 @@ const (
 )
 
 type Task struct {
-	ID                  int64             `json:"id"`
-	DomainID            *int64            `json:"domain_id"`
-	DomainName          string            `json:"domain_name"`
-	BulkJobID           *int64            `json:"bulk_job_id"`
-	SourceAccount       string            `json:"source_account"`
-	SourceServer        string            `json:"source_server"`
-	SourcePort          int               `json:"source_port"`
-	SourceTLSMode       TLSMode           `json:"source_tls_mode"`
-	SourceSkipTLSVerify bool              `json:"source_skip_tls_verify"`
-	SourcePassword      string            `json:"-"`
-	DestinationAccount  string            `json:"destination_account"`
-	DestinationServer   string            `json:"destination_server"`
-	DestinationPort     int               `json:"dest_port"`
-	DestTLSMode         TLSMode           `json:"dest_tls_mode"`
-	DestSkipTLSVerify   bool              `json:"dest_skip_tls_verify"`
+	ID                   int64             `json:"id"`
+	DomainID             *int64            `json:"domain_id"`
+	DomainName           string            `json:"domain_name"`
+	BulkJobID            *int64            `json:"bulk_job_id"`
+	SourceAccount        string            `json:"source_account"`
+	SourceServer         string            `json:"source_server"`
+	SourcePort           int               `json:"source_port"`
+	SourceTLSMode        TLSMode           `json:"source_tls_mode"`
+	SourceSkipTLSVerify  bool              `json:"source_skip_tls_verify"`
+	SourcePassword       string            `json:"-"`
+	DestinationAccount   string            `json:"destination_account"`
+	DestinationServer    string            `json:"destination_server"`
+	DestinationPort      int               `json:"dest_port"`
+	DestTLSMode          TLSMode           `json:"dest_tls_mode"`
+	DestSkipTLSVerify    bool              `json:"dest_skip_tls_verify"`
 	DestinationPassword  string            `json:"-"`
 	SyncMail             bool              `json:"sync_mail"`
 	SyncCalendar         bool              `json:"sync_calendar"`
 	SyncContacts         bool              `json:"sync_contacts"`
 	DestDAVURL           string            `json:"dest_dav_url"`
 	Status               TaskStatus        `json:"status"`
-	Phase               TaskPhase         `json:"phase"`
-	ProgressPercent     int               `json:"progress_percent"`
-	CurrentFolder       string            `json:"current_folder"`
-	FoldersDone         int               `json:"folders_done"`
-	FoldersTotal        int               `json:"folders_total"`
-	MsgsDone            int               `json:"msgs_done"`
-	MsgsTotal           int               `json:"msgs_total"`
-	Speed               string            `json:"speed"`
-	BytesCopied         string            `json:"bytes_copied"`
-	EtaSeconds          int               `json:"eta_seconds"`
+	Phase                TaskPhase         `json:"phase"`
+	ProgressPercent      int               `json:"progress_percent"`
+	CurrentFolder        string            `json:"current_folder"`
+	FoldersDone          int               `json:"folders_done"`
+	FoldersTotal         int               `json:"folders_total"`
+	MsgsDone             int               `json:"msgs_done"`
+	MsgsTotal            int               `json:"msgs_total"`
+	Speed                string            `json:"speed"`
+	BytesCopied          string            `json:"bytes_copied"`
+	EtaSeconds           int               `json:"eta_seconds"`
 	MessagesCopied       int               `json:"messages_copied"`
 	CalendarEventsCopied int               `json:"calendar_events_copied"`
 	ContactsCopied       int               `json:"contacts_copied"`
 	BytesTransferred     int64             `json:"bytes_transferred"`
-	LogFile             string            `json:"log_file"`
-	ErrorCategory       SyncErrorCategory `json:"error_category"`
-	ErrorDetail         string            `json:"error_detail"`
-	ErrorHint           string            `json:"error_hint"`
-	Steps               []TaskStep        `json:"steps"`
-	CreatedAt           int64             `json:"created_at"`
-	StartedAt           int64             `json:"started_at"`
+	LogFile              string            `json:"log_file"`
+	ErrorCategory        SyncErrorCategory `json:"error_category"`
+	ErrorDetail          string            `json:"error_detail"`
+	ErrorHint            string            `json:"error_hint"`
+	Steps                []TaskStep        `json:"steps"`
+	CreatedAt            int64             `json:"created_at"`
+	StartedAt            int64             `json:"started_at"`
 	EndedAt              int64             `json:"ended_at"`
 }
 
