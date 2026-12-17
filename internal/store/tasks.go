@@ -693,21 +693,6 @@ func (s *Store) RetryTask(ctx context.Context, id int64) (*model.Task, error) {
 	srcHost, srcPort, srcMode := resolveTaskSideDefaults(t.SourceServer, t.SourcePort, t.SourceTLSMode, dom, true)
 	dstHost, dstPort, dstMode := resolveTaskSideDefaults(t.DestinationServer, t.DestinationPort, t.DestTLSMode, dom, false)
 
-	if srcMode != model.TLSModeEWS && (t.SyncCalendar || t.SyncContacts) {
-		return nil, fmt.Errorf("%w: calendar and contacts sync require EWS source", ErrInvalidInput)
-	}
-
-	destDAVURL, err := ValidateDAVURL(t.DestDAVURL)
-	if err != nil {
-		return nil, err
-	}
-	if destDAVURL == "" && dom != nil {
-		destDAVURL, err = ValidateDAVURL(dom.DestDAVURL)
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE Tasks SET
 			source_server = ?, source_port = ?, source_tls_mode = ?,
